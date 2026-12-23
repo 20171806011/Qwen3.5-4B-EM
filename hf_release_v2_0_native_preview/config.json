@@ -1,0 +1,23 @@
+{
+  "architecture_mode": "route1_native_gdn_bridge",
+  "base_model_name_or_path": "Qwen/Qwen3.5-4B",
+  "base_model_revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+  "bridge_info": {
+    "bridge_layers": [
+      23,
+      27,
+      31
+    ],
+    "bridge_params": 1973760,
+    "l0_layer": "model.language_model.layers.0",
+    "l0_params": 1939776,
+    "total_v2b_params": 3913536,
+    "use_resonant_bank": true
+  },
+  "model_type": "qwen3_5_em_native_v2",
+  "num_params": 8875833,
+  "num_tensors": 143,
+  "pure_text_byte_equal": true,
+  "weights_filename": "em_native_v2_kernel.safetensors",
+  "weights_sha256": "ea89a86b98c75084f6cb9057c8b9f40aebcc1a72c24c6aeef53fd6ad2dec59ca"
+}

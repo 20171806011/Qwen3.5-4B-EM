@@ -1,0 +1,18 @@
+{
+  "adapter_filename": "em_adapter.safetensors",
+  "adapter_sha256": "77d3dc6a933a26b808fdfa58b9c4ae4c67de0c809eeb3755c69b1b531582430b",
+  "architecture_mode": "route2_operator",
+  "files": [
+    "README.md",
+    "config.json",
+    "configuration_qwen3_5_em.py",
+    "em_adapter.safetensors",
+    "em_operator_frontend.py",
+    "modeling_qwen3_5_em.py",
+    "processor_qwen3_5_em.py"
+  ],
+  "frontend_version": "v2_unified",
+  "num_params": 4882432,
+  "num_tensors": 112,
+  "release_tag": "v1.0"
+}

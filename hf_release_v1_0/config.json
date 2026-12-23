@@ -1,0 +1,32 @@
+{
+  "auto_map": {
+    "AutoConfig": "configuration_qwen3_5_em.Qwen3_5EMConfig",
+    "AutoModelForCausalLM": "modeling_qwen3_5_em.Qwen3_5EMForCausalLM"
+  },
+  "base_model_name_or_path": "Qwen/Qwen3.5-4B",
+  "base_model_revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+  "base_text_config": null,
+  "em_adapter_filename": "em_adapter.safetensors",
+  "em_adapter_sha256": "77d3dc6a933a26b808fdfa58b9c4ae4c67de0c809eeb3755c69b1b531582430b",
+  "em_architecture_mode": "route2_operator",
+  "em_attn_lora_alpha": 16.0,
+  "em_attn_lora_rank": 16,
+  "em_frontend_version": "v2_unified",
+  "em_gate_mode": "prefix_latched",
+  "em_lora_layers": [
+    3,
+    7,
+    11,
+    15,
+    19,
+    23,
+    27,
+    31
+  ],
+  "em_mlp_lora_alpha": 8.0,
+  "em_mlp_lora_rank": 8,
+  "em_patch_len": 32,
+  "em_strict_text_byte_equal": true,
+  "model_type": "qwen3_5_em",
+  "transformers_version": "5.27.1"
+}

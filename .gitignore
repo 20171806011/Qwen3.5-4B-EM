@@ -1,0 +1,12 @@
+# Local scratch / private cloud runners (excluded from public open-source release)
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+v1_training_artifacts/
+run_v1_product_on_gpu.py
+run_v1_gate2_and_ml_eval_on_gpu.py
+build_final_hf_releases.py
+hf_release_v0_9_realrf100/
+*.log
+.env
