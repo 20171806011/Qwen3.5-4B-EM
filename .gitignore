@@ -10,3 +10,5 @@ build_final_hf_releases.py
 hf_release_v0_9_realrf100/
 *.log
 .env
+.ms_upload_cache
+**/.ms_upload_cache
