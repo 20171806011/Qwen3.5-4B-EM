@@ -88,9 +88,10 @@ print(res["telemetry"])
 
 ## Publishing Mirrors
 
-- **GitHub**: `https://github.com/20171806011/Qwen3.5-4B-EM`
-- **ModelScope (魔搭社区)**: `python upload_to_modelscope.py --repo-id <your-id>/Qwen3.5-4B-EM-v1.0 --folder hf_release_v1_0`
-- **Hugging Face Hub**: `python upload_to_hf.py --repo-id <your-id>/Qwen3.5-4B-EM-v1.0 --folder hf_release_v1_0`
+- **GitHub Releases**: https://github.com/20171806011/Qwen3.5-4B-EM/releases
+- **ModelScope (魔搭社区 — `v1.0` Flagship)**: https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v1.0
+- **ModelScope (魔搭社区 — `v2.0-native-preview`)**: https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0-native-preview
+- **Hugging Face Hub (sync-ready)**: `python upload_to_hf.py --repo-id <your-id>/Qwen3.5-4B-EM-v1.0 --folder hf_release_v1_0`
 
 ## License & Citation
 
