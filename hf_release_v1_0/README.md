@@ -70,6 +70,7 @@ print(res["telemetry"])
 
 ## Adapter Integrity
 
-- Adapter file: `em_adapter.safetensors`
+- Adapter file: `em_adapter.safetensors` (`19,543,472` bytes / `18.64 MiB` / `19.54 MB`)
 - Tensor count: `112` (`4,882,432` params)
-- SHA-256: `77d3dc6a933a26b808fdfa58b9c4ae4c67de0c809eeb3755c69b1b531582430b`
+- Tensor SHA-256 (`hash_adapter_state_dict`, `config.json`, `release_manifest.json`): `77d3dc6a933a26b808fdfa58b9c4ae4c67de0c809eeb3755c69b1b531582430b`
+- File SHA-256 (GitHub Release `v1.0` asset digest): `6f5127288f2933c0c360f2ff339dc743aef274d7931924fdf6ff08150f996d00`

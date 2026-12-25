@@ -132,7 +132,9 @@ def test_pass2_20slot_tokenizer_isolation_and_collapse() -> None:
 def test_pass3_v22_l0_realrf_210p_and_crossgap_96p() -> None:
     npz_path = ROOT / "v2_native_artifacts" / "realrf_raw_iq_210p.npz"
     meta_path = ROOT / "v2_native_artifacts" / "realrf_raw_iq_210p_meta.json"
-    assert npz_path.is_file() and meta_path.is_file()
+    if not (npz_path.is_file() and meta_path.is_file()):
+        import pytest
+        pytest.skip("Gitignored v2_native_artifacts/realrf_raw_iq_210p.npz not present in clean clone")
 
     from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
     from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM

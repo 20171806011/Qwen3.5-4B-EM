@@ -3,7 +3,9 @@
 Usage:
   1. Login once:  hf auth login   (or set HF_TOKEN=hf_xxx)
   2. Upload v1.0: python upload_to_hf.py --repo-id <your-username>/Qwen3.5-4B-EM-v1.0 --folder hf_release_v1_0
-  3. Upload v2.0: python upload_to_hf.py --repo-id <your-username>/Qwen3.5-4B-EM-v2.0-native-preview --folder hf_release_v2_0_native_preview
+  3. Upload v2.0-native-preview: python upload_to_hf.py --repo-id <your-username>/Qwen3.5-4B-EM-v2.0-native-preview --folder hf_release_v2_0_native_preview
+  4. Upload v2.0 GA: python upload_to_hf.py --repo-id <your-username>/Qwen3.5-4B-EM-v2.0 --folder hf_release_v2_0_ga
+  5. Upload v3.0 GA: python upload_to_hf.py --repo-id <your-username>/Qwen3.5-4B-EM-v3.0 --folder hf_release_v3_0_ga
 """
 from __future__ import annotations
 

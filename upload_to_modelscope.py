@@ -7,6 +7,8 @@ Usage:
   2. Run:
      python upload_to_modelscope.py --token <MODELSCOPE_TOKEN> --repo-id <your-id>/Qwen3.5-4B-EM-v1.0 --folder hf_release_v1_0
      python upload_to_modelscope.py --token <MODELSCOPE_TOKEN> --repo-id <your-id>/Qwen3.5-4B-EM-v2.0-native-preview --folder hf_release_v2_0_native_preview
+     python upload_to_modelscope.py --token <MODELSCOPE_TOKEN> --repo-id <your-id>/Qwen3.5-4B-EM-v2.0 --folder hf_release_v2_0_ga
+     python upload_to_modelscope.py --token <MODELSCOPE_TOKEN> --repo-id <your-id>/Qwen3.5-4B-EM-v3.0 --folder hf_release_v3_0_ga
 """
 from __future__ import annotations
 

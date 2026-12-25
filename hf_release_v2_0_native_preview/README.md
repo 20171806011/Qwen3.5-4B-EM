@@ -19,7 +19,7 @@ library_name: transformers
 
 **Track 1 Preview Release** demonstrating direct end-to-end ingestion of **raw continuous 256-patch complex baseband IQ** into `Qwen/Qwen3.5-4B` with **ZERO ASCII tables** and **strict bit-exact pure-text preservation (`byte_equal = True`)**.
 
-## Architecture (`8,877,888` trainable FP32 parameters)
+## Architecture (`8,875,833` trainable FP32 parameters)
 
 1. **`ComplexIQPatchEncoder`** (`81,920` params): Exact $U(1)$-equivariant isometric complex linear patch projection (`8,192` complex samples → `256` continuous tokens in $\mathbb{R}^{2560}$).
 2. **`Stage24BL0HermitianAdapter`** (Layer 0 Gated DeltaNet):
@@ -44,5 +44,6 @@ library_name: transformers
 
 ## Integrity
 
-- Weights file: `em_native_v2_kernel.safetensors` (`143` tensors, `8,875,833` params)
-- SHA-256: `ea89a86b98c75084f6cb9057c8b9f40aebcc1a72c24c6aeef53fd6ad2dec59ca`
+- Weights file: `em_native_v2_kernel.safetensors` (`35,522,052` bytes / `33.88 MiB` / `35.52 MB`, `143` tensors, `8,875,833` params)
+- Tensor SHA-256 (`config.json`): `ea89a86b98c75084f6cb9057c8b9f40aebcc1a72c24c6aeef53fd6ad2dec59ca`
+- File SHA-256 (GitHub Release `v2.0-native-preview` asset digest): `a1093d278e15aa831f9ce362a183bce0da2f96403c431cbeaf2aea864fd62f6b`

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qwen35-em"
-version = "1.0.0"
-description = "Qwen3.5-4B-EM: Physics-grounded electromagnetic baseband signal reasoning model (HF-ready)"
+version = "3.0.0"
+description = "Qwen3.5-4B-EM: Physics-grounded multi-protocol electromagnetic baseband signal reasoning model (HF-ready)"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.10"

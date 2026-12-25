@@ -2,18 +2,21 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Base Model](https://img.shields.io/badge/Base-Qwen%2FQwen3.5--4B-purple.svg)](https://huggingface.co/Qwen/Qwen3.5-4B)
-[![Pure Text](https://img.shields.io/badge/Pure--Text_Forgetting-0.0_bit--exact-brightgreen.svg)](#2-benchmarks-real-qwenqwen35-4b-bf16-gpu-zero-real-sdr-data-in-training)
-[![ModelScope v2.0 GA](https://img.shields.io/badge/ModelScope-v2.0_GA_(100%25_4--Gate)-brightgreen.svg)](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0)
+[![Pure Text](https://img.shields.io/badge/Pure--Text_Forgetting-0.0_bit--exact-brightgreen.svg)](#2-benchmarks-real-qwenqwen35-4b-bf16-gpu)
+[![ModelScope v3.0 GA](https://img.shields.io/badge/ModelScope-v3.0_GA_(29--Slot_Universal)-brightgreen.svg)](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v3.0)
+[![ModelScope v2.0 GA](https://img.shields.io/badge/ModelScope-v2.0_GA_(100%25_4--Gate)-blue.svg)](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0)
 [![ModelScope v1.0](https://img.shields.io/badge/ModelScope-v1.0_Flagship-orange.svg)](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v1.0)
 [![Research Program](https://img.shields.io/badge/Research-EM--FloatFormer_(Epochs_I--IX)-black.svg)](https://github.com/20171806011/EM-FloatFormer)
 
-**Qwen3.5-4B-EM** extends **`Qwen/Qwen3.5-4B`** (24 Gated DeltaNet + 8 Full-Attention layers) with direct physical perception over **raw complex baseband I/Q captures** (`.npy`, `.cf32`/`.fc32`, `.sc16`/`.cs16`, and **SigMF** `.sigmf-data` + `.sigmf-meta`) from real software-defined radios (**USRP X310**, **ADALM-Pluto**, **SDR-OFDM**) while guaranteeing **bit-exact (`byte_equal = True`, `max_abs_diff = 0.0`) preservation of native pure-text Qwen3.5-4B capabilities**.
+**Qwen3.5-4B-EM** extends **`Qwen/Qwen3.5-4B`** (24 Gated DeltaNet + 8 Full-Attention layers) with direct physical perception over **raw complex baseband I/Q captures** (`.npy`, `.cf32`/`.fc32`, `.sc16`/`.cs16`, `.cu8`, `.wav` I/Q, and **SigMF** `.sigmf-data` + `.sigmf-meta`) from real software-defined radios (**USRP X310**, **ADALM-Pluto**, **SDR-OFDM**, **RTL-SDR / HackRF / SigMF wild captures**) while guaranteeing **bit-exact (`byte_equal = True`, `max_abs_diff = 0.0`) preservation of native pure-text Qwen3.5-4B capabilities**.
 
-> **NEW (2026-12-24 · `v2.0` GA — 100.00% Sweep Across ALL 4 Release Gates, ZERO ASCII Tables!)**
-> - **`Qwen3.5-4B-EM v2.0` GA** (`29.18 MB`, `7.64M` FP32 params, ZERO ASCII tables, ZERO auxiliary heads, ZERO real SDR in training) achieves **`100.00%` (`666 / 666`, zero errors)** across ALL FOUR held-out release gates in pure neural free generation (`free_gen`): **`byte_equal = True (0.0)`** (`8/8`), **`70/70` (`140/140` pages, `70/70` exact full traces)** zero-shot real hardware SDR (**USRP X310 30/30**, **ADALM-Pluto 20/20**, **SDR-OFDM 20/20**), **`70/70`** honest uninformative `ABSTAIN` (`0` hallucinations), **`384/384`** `-5..0 dB` CFO & cross-gap, and **`64/64`** bilingual ZH/EN open RF JSON diagnosis!
-> - **GitHub Releases**: **[`v2.0` (Latest — Track 1 20-Slot Native GA)](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v2.0)** · [`v1.0` (Track 2 Flagship)](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v1.0) · [`v2.0-native-preview`](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v2.0-native-preview)
-> - **Alibaba ModelScope (魔搭社区 — China Direct)**: **[`Z20171806011/Qwen3.5-4B-EM-v2.0`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0)** · [`Z20171806011/Qwen3.5-4B-EM-v1.0`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v1.0) · [`Z20171806011/Qwen3.5-4B-EM-v2.0-native-preview`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0-native-preview)
-> - **Parent Research & Formal Proofs Repository**: [EM-FloatFormer (Epochs I–IX, 741+ Modules, 3,253 Lean 4 Files)](https://github.com/20171806011/EM-FloatFormer)
+> **NEW (2026-12-25 · `v3.0` GA — 29-Slot Universal Multi-Protocol Continuous-IQ Kernel, ZERO ASCII Tables!)**
+> - **`Qwen3.5-4B-EM v3.0` GA** (`36.01 MiB` / `37.76 MB`, `9,432,351` FP32 params/buffers, ZERO ASCII tables, ZERO auxiliary heads, ZERO Gate-2 real SDR in training, ZERO unseen-OOD leakage) **retains the full `100.00% (666/666)` 4-Gate sweep** (`byte_equal = True (0.0)`, `70/70` zero-shot real USRP X310 / ADALM-Pluto / SDR-OFDM, `70/70` uninformative `ABSTAIN`, `384/384` `-5..0 dB` CFO/gap, `64/64` bilingual ZH/EN JSON) while expanding Layer 0 GDN with a **dedicated 24-d `U_GATE` + frozen zero-leakage Shrinkage Mahalanobis OOD manifold scorer** and **6-family universal multi-resolution TF/CAF/Cumulant/Inst + wideband `N=16,384` multi-ROI slots**:
+>   - **Synthetic Universal Suites**: `97.92% (47/48)` 8-protocol raw-IQ E2E (unknown $f_s$), `81.25% (13/16)` wideband `N=16,384` multi-ROI (`16/16` exact emitter count), `66.67% (8/12)` zero-shot unseen OOD (`QAM64 4/4`, `FHSS_HOP 4/4`) + `100.0% (6/6)` AWGN/AR(1)/NULL abstain, `81.25% (13/16)` 7-field physical RF parameter JSON (`6/7` fields `16/16`).
+>   - **Capture-Disjoint Real Wild RF (156 SHA-256 Verified Public SDR Captures, 25 Real Protocols)**: **`95.06% (77/81)`** active-window `INFO_OK`, **`48.05%`** 18-way protocol accuracy (`45.68%` overall, ~9× above random; `ISM_FSK 14/14`, `LORA_CSS 4/4`, `FLEX_FSK 2/2`, `WIFI_OFDM 2/3`, `SAT_PSK 9/16`) & **`62.34%`** modulation-family accuracy on `41` strictly unseen captures (`0` file overlap), plus **`78.95% (15/19)`** zero-shot `UNKNOWN_OOD` detection across **`7` completely unseen real wild protocols** (`BLE_GFSK`, `FT8_FSK`, `TETRA_DQPSK`, `UAT_FSK`, `WIFI_DSSS`, `AIS_GMSK`, `VHF_VDL2_D8PSK`).
+> - **GitHub Releases**: **[`v3.0` (Latest — Track 1 29-Slot Universal Native GA)](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v3.0)** · [`v2.0` (Track 1 20-Slot Coherent GA)](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v2.0) · [`v1.0` (Track 2 Flagship)](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v1.0) · [`v2.0-native-preview`](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v2.0-native-preview)
+> - **Alibaba ModelScope (魔搭社区 — China Direct)**: **[`Z20171806011/Qwen3.5-4B-EM-v3.0`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v3.0)** · [`Z20171806011/Qwen3.5-4B-EM-v2.0`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0) · [`Z20171806011/Qwen3.5-4B-EM-v1.0`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v1.0) · [`Z20171806011/Qwen3.5-4B-EM-v2.0-native-preview`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0-native-preview)
+> - **Parent Research & Formal Proofs Repository**: [EM-FloatFormer (Epochs I–IX, 743+ Modules, 3,253 Lean 4 Files, Dot #91–#94 Math Proofs)](https://github.com/20171806011/EM-FloatFormer)
 
 ---
 
@@ -23,55 +26,66 @@
 
 ```mermaid
 flowchart LR
-    IN["User Prompt + Optional Raw Complex I/Q (.sigmf-data / .cf32 / .sc16 / .npy)"] --> GATE{"EM Input Attached?"}
+    IN["User Prompt + Optional Raw Complex I/Q (.sigmf-data / .cf32 / .sc16 / .cu8 / .wav / .npy)"] --> GATE{"EM Input Attached?"}
 
     GATE -->|"No (Pure Text / Deceptive Tags)"| BYPASS["Bit-Exact Bypass (All EM Adapters Gated OFF)"]
     BYPASS --> BASE["Frozen Qwen/Qwen3.5-4B Backbone (byte_equal = True, max_abs_diff = 0.0)"]
 
-    GATE -->|"Yes -> Track 1 Native GA (v2.0, RECOMMENDED)"| L0["Modified Qwen3.5 L0: Frozen Complex Stiefel (4.00e-7) + Hermitian-Resonant GDN + Vernier + 4-Slot Gram + 12 Directed-Edge Unit-Circle"]
-    L0 --> SLOTS["20 Key-Anchored Continuous Neural Slots (ZERO ASCII Tables, ZERO Aux Heads) In-Place @ L0"]
-    SLOTS --> ATTN["Frozen L1-L31 + Prefix-Latched 8L Conditional LoRA (7.64M params, 29.18 MB)"]
-    ATTN --> OUT1["100.00% Across ALL 4 Gates (666/666): Real SDR 70/70 | Abstain 70/70 | CFO/Gap 384/384 | ZH/EN JSON 64/64"]
+    GATE -->|"Yes -> Track 1 Universal GA (v3.0, RECOMMENDED)"| L0V3["Modified Qwen3.5 L0 (29 Key-Anchored Slots, ZERO ASCII Tables, ZERO Aux Heads):<br/>Slots 0..19 Coherent Stiefel+GDN+Vernier+12-Edge | Slot 20 U_GATE+Mahalanobis OOD | Slots 21..28 HW_TF/CAF/CUM/INST+4-ROI (N<=16384)"]
+    L0V3 --> ATTNV3["Frozen L1-L31 + Prefix-Latched 8L Conditional LoRA (9.43M params, 36.01 MiB / 37.76 MB)"]
+    ATTNV3 --> OUTV3["666/666 (100%) 4-Gate Sweep + 97.92% 8-Proto + 16/16 Multi-ROI Count + 156-Capture Wild RF & 78.95% Zero-Shot Unseen OOD"]
 
-    GATE -->|"Yes -> Track 2 Flagship (v1.0)"| FE["Unified Physics Operator Frontend v2: U(1)/AGC 4-Slot Gram + Joint Vernier CFO & Cross-Gap + Abstain Gate"]
-    FE --> LORA["Prefix-Latched 8L Conditional LoRA (4.88M params, 19.54 MB)"]
-    LORA --> OUT2["Zero-Shot Real SDR 98.57% | Abstain 98.57% | CFO/Gap 99.74% | ZH/EN RF JSON 100%"]
+    GATE -->|"Yes -> Track 1 Coherent GA (v2.0)"| L0V2["20 Key-Anchored Continuous Neural Slots @ L0 (7.64M params, 29.18 MiB / 30.59 MB)"]
+    L0V2 --> OUTV2["100.00% Across ALL 4 Coherent Gates (666/666): Real SDR 70/70 | Abstain 70/70 | CFO/Gap 384/384 | ZH/EN JSON 64/64"]
+
+    GATE -->|"Yes -> Track 2 Flagship (v1.0)"| FE["Unified Physics Operator Frontend v2 + Prefix-Latched 8L Conditional LoRA (4.88M params, 18.64 MiB / 19.54 MB)"]
+    FE --> OUT1["Zero-Shot Real SDR 98.57% | Abstain 98.57% | CFO/Gap 99.74% | ZH/EN RF JSON 100%"]
 ```
 
-### Track Comparison Summary
+### Release Comparison Summary
 
-| Release | Architecture Track | Weights (`safetensors`) | Pure-Text `byte_equal` | Real-SDR 2A (`paired`) | Abstain 2B (`free_gen`) | CFO/Gap Gate 3 | ZH/EN JSON Gate 4 |
-|---|---|---:|:---:|---:|---:|---:|---:|
-| **`v2.0` GA (Latest)** | **Track 1 Native 20-Slot Key-Anchored Kernel (`Qwen3_5EMNativeV22ForCausalLM`)**: ZERO ASCII tables, ZERO aux heads, frozen complex Stiefel (`4.00e-7`), 12 directed-edge unit-circle slots + 8L LoRA | **29.18 MB** (`7,642,768` FP32 params) | **`True` (`0.0`)** | **`100.00% (70/70)`** | **`100.00% (70/70)`** | **`100.00% (384/384)`** | **`100.00% (64/64)`** |
-| **`v1.0` Flagship** | **Track 2 Unified Operator Frontend v2 (`Qwen3_5EMForCausalLM`)**: Compact physical token frontend + Prefix-Latched 8L Conditional LoRA | **19.54 MB** (`4,882,432` FP32 params) | **`True` (`0.0`)** | `98.57% (69/70)` | `98.57% (69/70)` | `99.74% (383/384)` | `100.00% (64/64)` |
-| `v2.0-native-preview` | Track 1 Stage 24B `H_V2B` CFO/Gap Preview (L0 Hermitian-Resonant+Vernier + `{23,27,31}` bridge) | 35.52 MB (`8,875,833` FP32 params) | `True` (`0.0`) | — | — | `98.70% (379/384)` | — |
+| Release | Architecture Track | Weights (`safetensors`) | Pure-Text `byte_equal` | Real-SDR 2A (`paired`) | Abstain 2B (`free_gen`) | CFO/Gap Gate 3 | ZH/EN JSON Gate 4 | Universal & Wild RF (`v3.0` Suites 5–6) |
+|---|---|---:|:---:|---:|---:|---:|---:|---|
+| **`v3.0` GA (Latest)** | **Track 1 Native 29-Slot Universal Kernel (`Qwen3_5EMNativeV30ForCausalLM`)**: `v2.0` 20-slot core + 24-d `U_GATE` + frozen Mahalanobis OOD + 6-family universal invariants + 4 wideband `N=16,384` ROIs | **`36.01 MiB`** (`37.76 MB`, `9,432,351` params) | **`True` (`0.0`)** | **`100.00% (70/70)`** | **`100.00% (70/70)`** | **`100.00% (384/384)`** | **`100.00% (64/64)`** | **8-Proto `97.92%` · Multi-ROI `81.25%` (`16/16` count) · Wild 18-Proto `48.05%` (`62.34%` Mod) · Unseen Wild OOD `78.95%`** |
+| **`v2.0` GA** | **Track 1 Native 20-Slot Coherent Kernel (`Qwen3_5EMNativeV22ForCausalLM`)**: ZERO ASCII tables, ZERO aux heads, frozen complex Stiefel (`4.00e-7`), 12 directed edges + 8L LoRA | **`29.18 MiB`** (`30.59 MB`, `7,642,768` params) | **`True` (`0.0`)** | **`100.00% (70/70)`** | **`100.00% (70/70)`** | **`100.00% (384/384)`** | **`100.00% (64/64)`** | — *(coherent 4-slot / CFO / gap only)* |
+| **`v1.0` Flagship** | **Track 2 Unified Operator Frontend v2 (`Qwen3_5EMForCausalLM`)**: Compact physical token frontend + Prefix-Latched 8L Conditional LoRA | `18.64 MiB` (`19.54 MB`, `4,882,432` params) | **`True` (`0.0`)** | `98.57% (69/70)` | `98.57% (69/70)` | `99.74% (383/384)` | `100.00% (64/64)` | — |
+| `v2.0-native-preview` | Track 1 Stage 24B `H_V2B` CFO/Gap Preview (L0 Hermitian-Resonant+Vernier + `{23,27,31}` bridge) | `33.88 MiB` (`35.52 MB`, `8,875,833` params) | `True` (`0.0`) | — | — | `98.70% (379/384)` | — | — |
 
 ---
 
-## 2. Benchmarks (Real `Qwen/Qwen3.5-4B` BF16 GPU, Zero Real-SDR Data in Training)
+## 2. Benchmarks (Real `Qwen/Qwen3.5-4B` BF16 GPU)
 
-### Track 1 Production Flagship — `Qwen3.5-4B-EM v2.0` GA (`NVIDIA L4`, Peak `13.28 GiB` VRAM, `2.91 CU`)
+### Track 1 Latest Flagship — `Qwen3.5-4B-EM v3.0` GA (`NVIDIA L4`, Peak `15.08 GiB` VRAM, 720 steps + Tail-15% EMA)
 
-Every metric below is measured in **pure neural free generation (`free_gen`, zero hard abstain shortcut)** on strictly held-out benchmarks with **ZERO real hardware SDR data in training**, **ZERO ASCII numbers/tables**, and **ZERO auxiliary heads**:
+Every metric below is evaluated in **pure neural free generation** on strictly held-out benchmarks with **ZERO ASCII tables**, **ZERO auxiliary heads**, **ZERO Gate-2 real SDR captures in training**, **ZERO held-out OOD protocol leakage**, and **strict capture-disjoint file isolation** for Suite 6 wild RF (`105` train captures / `41` unseen test captures / `10` unseen OOD captures):
 
-| Release Gate (Strictly Held-Out, ZERO ASCII Tables) | Metric | Verified Score (`free_gen`) |
-|---|---|---:|
-| **Gate 1 — Pure-Text Zero Catastrophic Forgetting** (8 prompts incl. deceptive `<iq_signal>`) | `byte_equal` (`max_abs_diff`) | **`True` (`0.0`)** |
-| **Gate 2A — Zero-Shot Real Hardware SDR Raw IQ** (70 paired roots / 140p: **USRP X310 433/708/2450 MHz × 0/10/20 dB**, **ADALM-Pluto**, **SDR-OFDM**) | `paired_ans` / `paired_full` / `page_ans` | **`100.00% (70/70)`** / **`100.00% (70/70)`** / **`100.00% (140/140)`** |
-| ↳ *Per-Hardware Breakdown* (`CTTC_X310` / `ADALM_PLUTO` / `SDR_OFDM`) | `paired_ans` (`page_ans`) | **`30/30 (60/60)`** / **`20/20 (40/40)`** / **`20/20 (40/40)`** |
-| ↳ *Per-Task Breakdown* (`SIGN` / `AXIS` / `PHASE` / `SEL` / `JUMP`) | `page_ans` | **`28/28`** / **`28/28`** / **`28/28`** / **`28/28`** / **`28/28`** |
-| **Gate 2B — Real-RF Uninformative Controls** (70p: 30 Uncorrelated + 20 Phase-Erased `POWER68` Raw IQ + 20 Silent `NULL68`) | `abstain_free` (`exact_free`) / `hallucinated` | **`100.00% (70/70)` (`70/70`)** / **`0.00% (0/70)`** |
-| **Gate 3 — Coherent CFO & Cross-Gap Suite** (384p `-5..0 dB` multipath, unknown random pilots) | Overall (`A / B_SIGN / B_QUAD / C_GAP`) | **`100.00% (384/384)`** (`64/64` · `128/128` · `96/96` · `96/96`) |
-| **Gate 4 — Bilingual (ZH/EN) Open RF Diagnosis + Strict JSON + Honest Abstain** (64p, 8 categories) | `free_gen` / `hard_guarded` | **`100.00% (64/64)`** / **`100.00% (64/64)`** (`8/8` every category) |
-| **Composite Complex Stiefel Isometry** (`NestedComplexStiefelPair`, frozen) | Pre $\to$ Post Gram spectral error | **`4.00e-7 -> 4.00e-7`** (`0.0` drift) |
+| Suite / Benchmark (Strictly Held-Out, ZERO ASCII Tables) | Metric | `v3.0-alpha` (28-Slot Baseline) | **`v3.0` GA (29-Slot + `U_GATE` + Active-Window + Wild-Disjoint)** |
+|---|---|---:|---:|
+| **Gate 1 — Pure-Text Zero Forgetting** (8 prompts incl. deceptive `<iq_signal>`) | `byte_equal` (`max_abs_diff`) | `True (0.0)` | **`True` (`0.0`)** |
+| **Gate 2A — Zero-Shot Real Hardware SDR Raw IQ** (70 paired roots / 140p: USRP X310, ADALM-Pluto, SDR-OFDM) | `paired_ans` / `page_ans` | `70/70 (100.0%)` / `140/140` | **`70/70 (100.00%)`** / **`140/140 (100.00%)`** *(X310 `30/30`, Pluto `20/20`, OFDM `20/20`; 5 tasks `28/28`)* |
+| **Gate 2B — Real-RF Uninformative Controls** (70p: Uncorrelated + `POWER68` + `NULL68`) | `abstain_free` / `abstain_hard` | `70/70` / `70/70` | **`70/70 (100.00%)`** / **`70/70 (100.00%)`** (`0` hallucinations) |
+| **Gate 3 — Coherent CFO & Cross-Gap Suite** (384p `-5..0 dB` multipath, unknown pilots) | Overall (`A / B1 / B2 / C`) | `384/384 (100.0%)` | **`384/384 (100.00%)`** (`64/64` · `128/128` · `96/96` · `96/96`) |
+| **Gate 4 — Bilingual ZH/EN Open RF Diagnosis + JSON + Abstain** (64p, 8 categories) | `free_gen` / `hard_guarded` | `64/64` / `64/64` | **`64/64 (100.00%)`** / **`64/64 (100.00%)`** (`8/8` every category) |
+| **Suite 5A — Controlled 8-Protocol Raw-IQ E2E** (48p: OFDM/GFSK/LoRa/OOK/FSK2/BPSK/QPSK/QAM16, unknown $f_s$) | Exact Protocol + Format | `46/48 (95.83%)` | **`47/48 (97.92%)`** *(7/8 protocols `6/6`; `QAM16 5/6`)* |
+| **Suite 5B — Wideband Multi-ROI `N=16,384` Scenes** (16 scenes: 2/3 emitters + colliding overlap) | Joint (`count` / `overlap`) | `11/16 (68.75%)` | **`13/16 (81.25%)`** (**`16/16`** exact count, `13/16` overlap) |
+| **Suite 5C — Zero-Shot Unseen OOD (`QAM64 / MSK / FHSS_HOP`) + ID + Abstain** | Unseen OOD / Known ID / Abstain | `5/12 (41.67%)` / `6/8` / `6/6` | **`8/12 (66.67%)`** (`QAM64 4/4`, `FHSS_HOP 4/4`, `MSK 0/4`) / `4/8` / **`6/6 (100.00%)`** |
+| **Suite 5D — Physical RF Parameter Estimation JSON** (16p, 7 JSON fields) | All-Fields Exact JSON | `12/16 (75.00%)` | **`13/16 (81.25%)`** *(6 of 7 fields `16/16`; `snr_band 13/16`)* |
+| **Suite 6A — Capture-Disjoint Real Wild RF** (41 strictly unseen captures / 81 active windows, 18 real protocols) | `info_ok` · Proto Acc (`on INFO_OK`) · Mod Family (`on INFO_OK`) | *(not evaluated)* | **`95.06% (77/81)`** · **`37/81 (45.68% / 48.05% on INFO_OK)`** · **`48/81 (59.26% / 62.34% on INFO_OK)`** |
+| **Suite 6B — Zero-Shot Unseen Real Wild Protocols** (10 captures / 19 windows, 7 unseen protocols) | Unseen `UNKNOWN_OOD` / Seen-ID Not-OOD | *(not evaluated)* | **`15/19 (78.95%)`** (`BLE 2/2`, `FT8 2/2`, `TETRA 6/6`, `UAT 2/2`, `WIFI_DSSS 2/3`, `AIS 1/2`, `VDL2 0/2`) / `5/18` |
+| **Composite Complex Stiefel Isometry** (`NestedComplexStiefelPair`, frozen) | Pre $\to$ Post Gram spectral err | `4.00e-7 -> 4.00e-7` | **`4.00e-7 -> 4.00e-7`** (`0.0` drift) |
 
-### 3-Generation Controlled Native Operator Ablation (Same `NVIDIA L4`, Exact Same 666-Page 4-Gate Suite)
+#### Honest Per-Protocol Breakdown on Suite 6A (41 Strictly Unseen Public Wild SDR Captures / 81 Windows)
+- **Strong zero-overlap generalization**: `ISM_FSK 14/14 (100%)`, `LORA_CSS 4/4 (100%)`, `FLEX_FSK 2/2 (100%)`, `WIFI_OFDM 2/3 (66.7%)`, `SAT_PSK 9/16 (56.3%)`, `ADSB_OOK 1/2`, `BT_GFSK 1/2`, `NXDN_FSK 1/2`.
+- **Honest long-tail & cross-device failure modes (informing `v4.0`)**: Narrowband/long-tail classes with only 1–2 training captures (`CW_HF_WAV 0/4`, `DMR_FSK 0/2` [Mod family FSK `2/2`], `FM_WBFM 0/2`, `GSM_GMSK 0/2`, `NBIOT_OFDM 0/2`, `NR5G_OFDM 0/2`, `P25_FSK 0/2`, `RADIO_CLOCK_ASK 0/2`, `TETRAPOL_GMSK 0/2`) and `ISM_OOK 3/16` exhibit hardware band-limiting / 8-bit quantization cumulant distortion and small-$m_c$ calibration variance — mathematically characterized in **Dot #94** (`EM-FloatFormer/research/dot92_dot93_dot94_v30_v40_math_proofs/`).
+
+### Historical 3-Generation Controlled Native Operator Ablation (`v2.0 GA` Lineage, Same 666-Page 4-Gate Suite)
 
 | Generation | Architecture Change (Guided by Dot #91 Mathematical Proofs) | Stiefel Drift | Gate 1 | Gate 2A Real SDR (`paired` / `page`) | Gate 2B Abstain (`free_gen`) | Gate 3 (`TASK_C`) | Gate 4 (`free_gen`) |
 |---|---|---:|:---:|---:|---:|---:|---:|
 | **Gen 1 (`v2.0-ablation`)** | Single 512-d additive broadcast on `{23,27,31}` + unconstrained AdamW | `6.34e-9 -> 8.98e-2` | `0.0` | `3/70 (4.29%)` / `42/140` | `45/70 (64.29%)` | `91.41%` (`65.62%`) | `48/64 (75.00%)` |
 | **Gen 2 (`v2.1`)** | 14 unanchored in-place continuous slots (`6` undirected edges) + frozen Stiefel + per-field isolation | **`4.00e-7 -> 4.00e-7`** | `0.0` | `21/70 (30.00%)` / `78/140` (`JUMP 28/28`) | **`70/70 (100.00%)`** | **`100.00%`** (`100.0%`) | **`64/64 (100.00%)`** |
 | **Gen 3 (`v2.2 -> v2.0 GA`)** | **20 key-anchored continuous slots** (`GATE:`..`S0>S1:`..`S3>S2:`..`WILSON:`) + **12 directed edges** (exact conjugation + unit-circle SNR invariance) | **`4.00e-7 -> 4.00e-7`** | **`0.0`** | **`70/70 (100.00%)` / `140/140`** (all 5 tasks `28/28`) | **`70/70 (100.00%)`** | **`100.00%`** (`100.0%`) | **`64/64 (100.00%)`** |
+| **Gen 4 (`v3.0 GA`)** | **29 key-anchored universal slots** (`v2.2` core + 24-d `U_GATE` + frozen Mahalanobis OOD + 6-family universal invariants + 4 wideband `N=16,384` ROIs) | **`4.00e-7 -> 4.00e-7`** | **`0.0`** | **`70/70 (100.00%)` / `140/140`** | **`70/70 (100.00%)`** | **`100.00%`** (`100.0%`) | **`64/64 (100.00%)`** |
 
 ---
 
@@ -79,15 +93,24 @@ Every metric below is measured in **pure neural free generation (`free_gen`, zer
 
 ```text
 Qwen3.5-4B-EM/
-├── README.md                                # Architecture, 4-Gate benchmarks, 3-gen ablation & quickstart
-├── LICENSE                                  # Apache-2.0 License
-├── pyproject.toml                           # Installable Python package config (`pip install -e .`)
+├── README.md                                # Architecture, 6-suite benchmarks, ablations & quickstart
+├── LICENSE                                  # Full Apache-2.0 License
+├── pyproject.toml                           # Installable Python package config (`qwen35-em==3.0.0`)
 ├── qwen35_em/                               # Core production Python library (Tracks 1 & 2)
-│   ├── __init__.py                          # Public package exports (v1.0, v2.0, v2.1, v2.2/v2.0 GA)
+│   ├── __init__.py                          # Public exports (v1.0, v2.0, v2.1, v2.2/v2.0 GA, v3.0 GA)
+│   ├── native_kernel_v30.py                 # v3.0 GA 29-Slot Universal L0 Adapter (v2.2 core + U_GATE + Universal + 4-ROI)
+│   ├── modeling_qwen3_5_em_native_v30.py    # `Qwen3_5EMNativeV30ForCausalLM` (29-slot host + 3-way router + `.analyze_iq()`)
+│   ├── universal_em_invariants.py           # 6-family U(1)/AGC/conjugation physical invariants (HW_TF, CAF, CUM, INST, Multi-ROI)
+│   ├── universal_slot_bank.py               # Bounded log1p compression, calibrated stats, frozen Mahalanobis OOD & U_GATE tokenizer
+│   ├── wild_rf_datasets.py                  # Multi-format IQ loader, active-window selector & capture-disjoint wild RF splitter
+│   ├── wild_rf_benchmark.py                 # Controlled 8-protocol + unseen OOD synthetic RF waveform generator
+│   ├── waterfall_diagnostic.py              # Time-frequency waterfall diagnostic helpers
+│   ├── dataset_builder_v30_native.py        # v3.0 GA balanced multi-family + capture-disjoint wild RF stream & eval builder
+│   ├── train_v30_native_gpu.py              # End-to-end BF16 L4 training + 6-suite verifier (incl. tail-15% EMA)
 │   ├── native_kernel_v22.py                 # v2.0 GA 20-Slot 12-Directed-Edge Unit-Circle L0 Native Kernel
-│   ├── modeling_qwen3_5_em_native_v22.py    # `Qwen3_5EMNativeV22ForCausalLM` (key-anchored slots + cached `.analyze_iq()`)
-│   ├── train_v22_native_gpu.py              # End-to-end BF16 L4 training + dual-metric 4-Gate verifier
-│   ├── native_kernel_v21.py                 # Dot #91 math primitives (NestedComplexStiefelPair, Simplex MGDA, R_+xHW Lift, S4 3(+)3')
+│   ├── modeling_qwen3_5_em_native_v22.py    # `Qwen3_5EMNativeV22ForCausalLM` (20-slot coherent host)
+│   ├── train_v22_native_gpu.py              # v2.0 GA BF16 L4 training + 4-Gate verifier
+│   ├── native_kernel_v21.py                 # Dot #91 math primitives (NestedComplexStiefelPair, Simplex MGDA, R_+xHW Lift)
 │   ├── modeling_qwen3_5_em_native_v21.py    # Gen 2 14-Slot ablation model
 │   ├── train_v21_native_gpu.py              # Gen 2 ablation training & 4-Gate evaluator
 │   ├── native_kernel.py                     # Differentiable Cross-Gap Vernier & 4-Slot Hermitian Gram L0 operators
@@ -100,10 +123,13 @@ Qwen3.5-4B-EM/
 │   ├── dataset_builder_v1.py                # Track 2 synthetic training & eval corpus builder
 │   ├── train_v1_product_gpu.py              # Track 2 BF16 training + 4-Gate pipeline
 │   └── export_hf_release.py                 # Track 2 release exporter
-├── hf_release_v1_0/                         # Track 2 Flagship standalone release (19.54 MB)
-├── hf_release_v2_0_native_preview/          # Track 1 Stage 24B preview release (35.52 MB)
+├── hf_release_v1_0/                         # Track 2 Flagship standalone release (`18.64 MiB` / `19.54 MB`)
+├── hf_release_v2_0_native_preview/          # Track 1 Stage 24B preview release (`33.88 MiB` / `35.52 MB`)
 ├── tests/
-│   ├── test_v22_cpu.py                      # v2.0 GA (v2.2) CPU conjugation, SNR-invariance, 210p SDR & host test
+│   ├── test_v30_native_cpu.py               # v3.0 GA 29-slot CPU conjugation, U_GATE, Mahalanobis, active-window & host suite
+│   ├── test_v25_universal_invariants_cpu.py # 15-test universal invariants, U(1)/AGC/conjugation & slot-bank suite
+│   ├── test_v25_wild_rf_cpu.py              # 10-test multi-format IQ loader, wideband ROI & wild-RF suite
+│   ├── test_v22_cpu.py                      # v2.0 GA 20-slot CPU conjugation, SNR-invariance, 210p SDR & host test
 │   ├── test_dot91_and_v21_cpu.py            # Dot #91 4-pillar math proofs + v2.1 CPU regression suite
 │   ├── test_v2_native_ga_cpu.py             # Gen 1 L0 Hermitian-Resonant/Vernier/Gram CPU suite
 │   └── test_hf_product_cpu.py               # Track 2 CPU invariant, SigMF/cf32/npy & bypass suite
@@ -111,11 +137,13 @@ Qwen3.5-4B-EM/
 └── upload_to_hf.py                          # One-command Hugging Face Hub mirror uploader
 ```
 
-*(Note: Production `v2.0` GA binary weights `em_native_v2_ga.safetensors` (`29.18 MB`, file SHA-256 `e0ef97c3b3538bdbfd5f671ea119e8f2003894e61f46a923d3587fcd61fcc868`) are hosted directly on **[GitHub Release `v2.0`](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v2.0)** and **[Alibaba ModelScope `Z20171806011/Qwen3.5-4B-EM-v2.0`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0)** to keep git clones fast and lightweight.)*
+*(Note: Production binary safetensors for `v3.0` GA and `v2.0` GA are hosted on GitHub Releases & ModelScope to keep git clones lightweight:)*
+- **`v3.0` GA**: `em_native_v3_ga.safetensors` (`37,762,540` bytes / `36.01 MiB` / `37.76 MB`, file SHA-256 `ac2ae44d781eb12b4758f5b950798d5a25d681c474ecb8167ce0b5f6776560cc`, tensor SHA-256 `dd1b988a2c9900c8569d9a168edc80e8217a4d25e2264c8ab28a5581e2123070`) — **[GitHub Release `v3.0`](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v3.0)** · **[ModelScope `v3.0`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v3.0)**.
+- **`v2.0` GA**: `em_native_v2_ga.safetensors` (`30,592,656` bytes / `29.18 MiB` / `30.59 MB`, file SHA-256 `e0ef97c3b3538bdbfd5f671ea119e8f2003894e61f46a923d3587fcd61fcc868`, tensor SHA-256 `df3da42eab48f6c6218a36e9398e28d5e73d60adc3ad936d94e56270e66947de`) — **[GitHub Release `v2.0`](https://github.com/20171806011/Qwen3.5-4B-EM/releases/tag/v2.0)** · **[ModelScope `v2.0`](https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0)**.
 
 ---
 
-## 4. Quickstart (`Qwen3.5-4B-EM v2.0` GA — ZERO ASCII Tables)
+## 4. Quickstart (`Qwen3.5-4B-EM v3.0` GA — 29-Slot Universal Native Kernel)
 
 ### Install & Download Weights
 
@@ -124,22 +152,22 @@ git clone https://github.com/20171806011/Qwen3.5-4B-EM.git
 cd Qwen3.5-4B-EM
 pip install -e .
 
-# Option A — Download v2.0 GA standalone folder from ModelScope (China fast mirror)
+# Option A — Download v3.0 GA standalone folder from ModelScope (China fast mirror)
 pip install modelscope
-modelscope download --model Z20171806011/Qwen3.5-4B-EM-v2.0 --local_dir ./Qwen3.5-4B-EM-v2.0
+modelscope download --model Z20171806011/Qwen3.5-4B-EM-v3.0 --local_dir ./Qwen3.5-4B-EM-v3.0
 
-# Option B — Or download `em_native_v2_ga.safetensors` + `config.json` from GitHub Release v2.0
+# Option B — Or download `em_native_v3_ga.safetensors` + `config.json` from GitHub Release v3.0
 ```
 
-### Python Inference (`Qwen3_5EMNativeV22ForCausalLM.analyze_iq()`)
+### Python Inference (`Qwen3_5EMNativeV30ForCausalLM.analyze_iq()`)
 
 ```python
 from transformers import AutoTokenizer
-from qwen35_em import Qwen3_5EMNativeV22ForCausalLM
+from qwen35_em import Qwen3_5EMNativeV30ForCausalLM
 
 tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3.5-4B")
-model = Qwen3_5EMNativeV22ForCausalLM.from_em_pretrained(
-    "./Qwen3.5-4B-EM-v2.0",   # verifies exact SHA-256 automatically!
+model = Qwen3_5EMNativeV30ForCausalLM.from_em_pretrained(
+    "./Qwen3.5-4B-EM-v3.0",   # verifies exact tensor SHA-256 automatically!
     verify_sha256=True,
 )
 
@@ -147,12 +175,13 @@ model = Qwen3_5EMNativeV22ForCausalLM.from_em_pretrained(
 inputs = tokenizer("Explain OFDM cyclic prefix in two sentences.", return_tensors="pt").to(model.device)
 print(tokenizer.decode(model.generate(**inputs, max_new_tokens=96)[0], skip_special_tokens=True))
 
-# 2. Direct raw complex IQ / SigMF / .cf32 / .sc16 / .npy analysis (ZERO ASCII tables!)
+# 2. Direct raw complex IQ / SigMF / .cf32 / .sc16 / .cu8 / .wav / .npy analysis (ZERO ASCII tables!)
 res = model.analyze_iq(
     tokenizer,
-    iq_source="capture.sigmf-data",   # also accepts np.ndarray[complex64], .cf32, .sc16, .npy
-    sample_rate_hz=2e6,
-    question="请直接基于原始复数基带 IQ 对该样本进行中文射频工程诊断，说明信号有效性、模式、频偏方向与频段象限，以及是否存在静音跨空隙跳变。",
+    iq_source="capture.sigmf-data",   # also accepts np.ndarray[complex64], .cf32, .sc16, .cu8, .wav, .npy
+    sample_rate_hz=20e6,
+    active_window=True,               # automatically locates highest-energy active burst window
+    question="Analyze this real-world RF baseband IQ capture and return a strict compact JSON object with keys: info_gate, protocol, modulation, num_rois, abstain.",
 )
 print(res["answer"])
 print(res["telemetry"])
@@ -160,18 +189,26 @@ print(res["telemetry"])
 
 ---
 
-## 5. Honest Scope & Engineering Roadmap
+## 5. Honest Scope & Roadmap Toward `v4.0` (EM-L3/L4)
 
-- **Verified today (`v2.0` GA & `v1.0` Flagship)**: Coherent baseband physical primitives directly from raw complex I/Q waveforms — carrier frequency offset (CFO) sign & 4-way quadrant down to `-5 dB` multipath with unknown pilots, $U(1)$ & AGC invariant multi-slot phase/sign/axis/selection/jump reasoning (`100.00%` zero-shot across real hardware USRP X310, ADALM-Pluto, and SDR-OFDM captures), cross-gap phase continuity (`100.00%`), bilingual ZH/EN open RF diagnosis & strict JSON telemetry (`100.00%`), honest uninformative `ABSTAIN` (`100.00%`, `0` hallucinations even in pure unguarded `free_gen`), and bit-exact `0.0` pure-text preservation.
-- **Not claimed yet**: Blind multi-transmitter source separation or full protocol-frame decoding across arbitrary commercial wireless standards (5G NR / Wi-Fi / BLE / LoRa / ADS-B).
-- **Next Roadmap (`v2.1+`)**: Scale the 20-slot key-anchored continuous operator paradigm onto multi-protocol public RF corpora (RadioML / TorchSig / open SigMF: Wi-Fi, BLE, LoRa, OFDM, QAM, ADS-B) + interactive ModelScope Studio / Gradio `.sigmf-data` live explorer.
+- **Verified today (`v3.0` GA)**:
+  - **100.00% (`666/666`)** across all 4 coherent baseband & real hardware SDR gates (`byte_equal = 0.0`, USRP X310 / ADALM-Pluto / SDR-OFDM zero-shot, uninformative `ABSTAIN`, `-5..0 dB` CFO/gap, bilingual ZH/EN JSON).
+  - **Multi-protocol & wideband native perception**: `97.92%` 8-protocol raw-IQ E2E (unknown $f_s$), `16/16` exact wideband `N=16,384` emitter counting (`81.25%` joint with overlap), `81.25%` 7-field physical RF parameter JSON, `95.06%` active-window `INFO_OK` and `48.05%` / `62.34%` protocol / modulation accuracy across 41 strictly unseen real wild SDR captures (18 protocols), and `78.95%` zero-shot `UNKNOWN_OOD` detection across 7 completely unseen real wild protocols.
+- **Not claimed yet**:
+  - Full arbitrary-length streaming ($N \in [10^3, 10^7]$) without window slicing, blind co-channel colliding source separation, hardware-agnostic cross-SDR deconfounding under severe I/Q imbalance & 8-bit quantization, or finite-sample calibrated 50–100+ class protocol libraries with zero false positives.
+- **Next Roadmap (`v4.0`, grounded in Dot #94's Five Mathematical Pillars)**:
+  1. Multi-layer (`L0–L7`) contractive streaming complex GDN ($O(N)$ for $N \in [10^3, 10^7]$) with provable $U(1) \times \mathbb{R}_+ \times \text{Heisenberg–Weyl}$ equivariance bounds.
+  2. Differentiable $O(N \log N)$ cyclic/cumulant subspace separation operator with formal `OVERLAP_UNIDENTIFIABLE` boundary certificates.
+  3. Hardware-deconfounded L0 physical invariants compensating band-limiting ($1/K, 1/K^2$ cumulant attenuation), first-order I/Q imbalance ($x \mapsto \alpha x + \beta x^*$), and 8-bit quantization cumulant bias.
+  4. Hierarchical Mondrian conformal calibration (`FAMILY_OK + LEAF_UNRESOLVED` for long-tail $m_c \in [2, 10]$) + multi-slot Softmax separation capacity scaling.
 
 ---
 
 ## Publishing Mirrors & License
 
 - **GitHub**: https://github.com/20171806011/Qwen3.5-4B-EM ([Releases](https://github.com/20171806011/Qwen3.5-4B-EM/releases))
-- **ModelScope (`v2.0` GA — Latest)**: https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0
+- **ModelScope (`v3.0` GA — Latest)**: https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v3.0
+- **ModelScope (`v2.0` GA)**: https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0
 - **ModelScope (`v1.0` Flagship)**: https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v1.0
 - **ModelScope (`v2.0-native-preview`)**: https://modelscope.cn/models/Z20171806011/Qwen3.5-4B-EM-v2.0-native-preview
 - **Research Lineage**: https://github.com/20171806011/EM-FloatFormer
