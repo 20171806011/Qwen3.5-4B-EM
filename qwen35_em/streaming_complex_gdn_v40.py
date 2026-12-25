@@ -299,7 +299,7 @@ class MultiScaleStreamingComplexGDN(nn.Module):
                 if x_iq.shape[-1] == 2:
                     x_iq = torch.complex(x_iq[..., 0].float(), x_iq[..., 1].float())
                 else:
-                    x_iq = x_iq.to(torch.complex64)
+                    x_iq = x_iq.float().to(torch.complex64)
             else:
                 x_iq = x_iq.to(torch.complex64)
 
@@ -379,7 +379,8 @@ class MultiScaleStreamingComplexGDN(nn.Module):
             # Pad or slice to 5 scales
             if scale_share.shape[-1] < 5:
                 scale_share_5 = torch.cat(
-                    [scale_share, torch.zeros((B_sz, 5 - scale_share.shape[-1]), device=device)], dim=-1
+                    [scale_share, torch.zeros((B_sz, 5 - scale_share.shape[-1]), dtype=torch.float32, device=device)],
+                    dim=-1,
                 )
             else:
                 scale_share_5 = scale_share[:, :5]
@@ -392,7 +393,7 @@ class MultiScaleStreamingComplexGDN(nn.Module):
                     r = scale_e[:, m + 1] / (scale_e[:, m] + rel_floor.squeeze(-1))
                     p_ratios.append(torch.log1p(r.clamp(0.0, 50.0)) / math.log1p(50.0))
                 else:
-                    p_ratios.append(torch.zeros((B_sz,), device=device))
+                    p_ratios.append(torch.zeros((B_sz,), dtype=torch.float32, device=device))
 
             # Joint scale-freq entropy
             p_mf = (cell_energy / total_energy.unsqueeze(-1).unsqueeze(-1)).reshape(B_sz, -1).clamp_min(1e-12)
@@ -458,10 +459,12 @@ class MultiScaleStreamingComplexGDN(nn.Module):
                 ac_peak = torch.where(has_env_mod, ac_peak.clamp(0.0, 1.0), torch.zeros_like(ac_peak))
                 ac_lag_norm = torch.where(has_env_mod, (ac_idx.float() + 2.0) / float(max(lag_hi, 1)), torch.zeros_like(ac_peak))
             else:
-                ac_peak = torch.zeros((B_sz,), device=device)
-                ac_lag_norm = torch.zeros((B_sz,), device=device)
+                ac_peak = torch.zeros((B_sz,), dtype=torch.float32, device=device)
+                ac_lag_norm = torch.zeros((B_sz,), dtype=torch.float32, device=device)
 
-            log_len_norm = torch.full((B_sz,), min(math.log10(max(N, 10)) / 7.0, 1.0), device=device)
+            log_len_norm = torch.full(
+                (B_sz,), min(math.log10(max(N, 10)) / 7.0, 1.0), dtype=torch.float32, device=device
+            )
             valid_f = valid_state.float()
 
             feats = torch.stack(

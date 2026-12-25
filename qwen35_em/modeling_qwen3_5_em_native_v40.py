@@ -18,8 +18,10 @@ Full Constructive Architecture (Dot #94 & Dot #95: C1–C4):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any, Literal, Sequence
 
 import numpy as np
@@ -46,6 +48,9 @@ from .modeling_qwen3_5_em import (
 )
 from .modeling_qwen3_5_em_native_v30 import (
     Qwen3_5EMNativeV30ForCausalLM,
+    _RE_V22_CI,
+    _RE_V22_CS,
+    _RE_V30_CI,
     classify_v30_prompt_mode,
     extract_v30_semantic_role_anchors,
 )
@@ -73,6 +78,30 @@ DEFAULT_V40_SYSTEM_PROMPT: str = (
     "leaf sample count is insufficient report FAMILY_OK_LEAF_UNRESOLVED; if outside all calibrated families "
     "report UNKNOWN_OOD. Follow the user's exact requested format and language."
 )
+
+
+_RE_V40_OVERLAP_CI = re.compile(
+    r"\b(?:SEP_CERT|RESOLVED_2SRC|OVERLAP_UNIDENTIFIABLE|SINGLE_OR_MISMATCH|overlap_status|sep_status|two_source|two-source)\b",
+    re.IGNORECASE,
+)
+_RE_V40_UNIV_CI = re.compile(
+    r"\b(?:STREAM_GDN|DECONF_COH|CONF_CERT|FAMILY_AND_LEAF_CALIBRATED|FAMILY_OK_LEAF_UNRESOLVED|"
+    r"NO_FAMILY_ACCEPTED_OOD|macro_burst|duty_band|late_burst|w_cum4|quant_c4_ok|wl_verdict|"
+    r"super_family|best_family|best_leaf|conf_status|conformal)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_v40_prompt_mode(question: str) -> Literal["v22", "v30", "v40_overlap", "generic"]:
+    """Route user question deterministically into `v22`, `v40_overlap`, `v30`, or `generic`."""
+    q = str(question or "")
+    if _RE_V22_CS.search(q) or _RE_V22_CI.search(q):
+        return "v22"
+    if _RE_V40_OVERLAP_CI.search(q):
+        return "v40_overlap"
+    if _RE_V30_CI.search(q) or _RE_V40_UNIV_CI.search(q):
+        return "v30"
+    return "generic"
 
 
 def extract_v40_semantic_role_anchors(
@@ -120,6 +149,7 @@ class Qwen3_5EMNativeV40Config(PretrainedConfig):
         em_native_weights_filename: str = "em_native_v40.safetensors",
         em_native_weights_sha256: str = "",
         em_conformal_calibrator_filename: str = "",
+        em_conformal_calibrator_sha256: str = "",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -140,6 +170,7 @@ class Qwen3_5EMNativeV40Config(PretrainedConfig):
         self.em_native_weights_filename = str(em_native_weights_filename)
         self.em_native_weights_sha256 = str(em_native_weights_sha256)
         self.em_conformal_calibrator_filename = str(em_conformal_calibrator_filename)
+        self.em_conformal_calibrator_sha256 = str(em_conformal_calibrator_sha256)
 
 
 class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
@@ -403,18 +434,34 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
             telem["sample_rate_hz"] = float(fs)
             telem["cfo_hz"] = round(float(telem["cfo_cycles_per_patch"]) * float(fs) / 32.0, 2)
 
-        prompt_mode = classify_v30_prompt_mode(question)
+        prompt_mode = classify_v40_prompt_mode(question)
         v22_hard = bool(telem.get("hard_abstain_certificate", False))
         univ_hard = bool(telem.get("hard_abstain_universal", False))
+        is_true_null = (str(telem.get("info_gate", "")) == "ABSTAIN_NULL") or (
+            str(telem.get("info_gate_universal", "")) == "ABSTAIN_NULL"
+        )
         if prompt_mode == "v22":
             should_guard = v22_hard
+        elif prompt_mode == "v40_overlap":
+            # Do NOT short-circuit C3 overlap diagnostics via UniversalAbstainGate univ_hard;
+            # only guard true zero-energy null gates so colored-Gaussian collisions reach Slot 31.
+            should_guard = is_true_null
         elif prompt_mode == "v30":
             should_guard = univ_hard
         else:
             should_guard = (str(telem.get("info_gate", "")) == "ABSTAIN_NULL") or (v22_hard and univ_hard)
 
         if guard_on and should_guard:
-            ans = Qwen3_5EMNativeV30ForCausalLM._format_hard_abstain_response(question, telem, prompt_mode)
+            if prompt_mode == "v40_overlap":
+                if "json" in question.lower():
+                    ans = json.dumps(
+                        {"sep_status": "SINGLE_OR_MISMATCH", "identifiable": False, "abstain": True},
+                        separators=(",", ":"),
+                    )
+                else:
+                    ans = "SEP_STATUS=SINGLE_OR_MISMATCH|IDENTIFIABLE=false"
+            else:
+                ans = Qwen3_5EMNativeV30ForCausalLM._format_hard_abstain_response(question, telem, prompt_mode)
             return {
                 "answer": ans,
                 "abstained": True,
@@ -536,13 +583,17 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
 
         cal = self.get_l0_adapter().conformal_calibrator
         cal_fname = ""
+        cal_sha = ""
         if cal is not None:
             cal_fname = "conformal_calibrator_v40.json"
-            (out_dir / cal_fname).write_text(json.dumps(cal.to_state_dict(), indent=2), encoding="utf-8")
+            cal_bytes = (json.dumps(cal.to_state_dict(), indent=2) + "\n").encode("utf-8")
+            (out_dir / cal_fname).write_bytes(cal_bytes)
+            cal_sha = hashlib.sha256(cal_bytes).hexdigest()
 
         self.config.em_native_weights_filename = fname
         self.config.em_native_weights_sha256 = sha
         self.config.em_conformal_calibrator_filename = cal_fname
+        self.config.em_conformal_calibrator_sha256 = cal_sha
         self.config.auto_map = {
             "AutoConfig": "modeling_qwen3_5_em_native_v40.Qwen3_5EMNativeV40Config",
             "AutoModelForCausalLM": "modeling_qwen3_5_em_native_v40.Qwen3_5EMNativeV40ForCausalLM",
@@ -553,6 +604,7 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
             "weights_file": fname,
             "sha256": sha,
             "conformal_file": cal_fname,
+            "conformal_sha256": cal_sha,
             "num_tensors": len(sd),
             "total_params": sum(int(t.numel()) for t in sd.values()),
         }
@@ -564,12 +616,28 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         *,
         base_model: nn.Module | None = None,
         verify_sha256: bool = True,
+        torch_dtype: torch.dtype | str | None = None,
+        device_map: Any = None,
+        local_files_only: bool = False,
         **kwargs: Any,
     ) -> "Qwen3_5EMNativeV40ForCausalLM":
         pdir = Path(pretrained_dir)
-        cfg = Qwen3_5EMNativeV40Config.from_pretrained(pdir)
+        cfg = Qwen3_5EMNativeV40Config.from_pretrained(pdir, local_files_only=local_files_only)
+        if base_model is None and cfg.base_text_config is None:
+            load_kw: dict[str, Any] = {
+                "revision": cfg.base_model_revision or None,
+                "trust_remote_code": True,
+                "local_files_only": local_files_only,
+            }
+            if torch_dtype is not None:
+                load_kw["torch_dtype"] = torch_dtype
+            if device_map is not None:
+                load_kw["device_map"] = device_map
+            base_model = AutoModelForCausalLM.from_pretrained(cfg.base_model_name_or_path, **load_kw)
         model = cls(cfg, base_model=base_model, fit_reference_buffers=False)
         wpath = pdir / cfg.em_native_weights_filename
+        if not wpath.is_file():
+            raise FileNotFoundError(f"v4.0 native weights file not found: {wpath}")
         if wpath.suffix == ".safetensors" and _HAS_SAFETENSORS:
             sd = safetensors_load_file(str(wpath), device="cpu")
         else:
@@ -581,8 +649,19 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         model.load_native_state_dict(sd)
 
         cal_fname = str(getattr(cfg, "em_conformal_calibrator_filename", "") or "").strip()
-        if cal_fname and (pdir / cal_fname).is_file():
-            cal_state = json.loads((pdir / cal_fname).read_text(encoding="utf-8"))
+        if cal_fname:
+            cal_path = pdir / cal_fname
+            if not cal_path.is_file():
+                raise FileNotFoundError(f"Configured conformal calibrator file not found: {cal_path}")
+            cal_bytes = cal_path.read_bytes()
+            exp_cal_sha = str(getattr(cfg, "em_conformal_calibrator_sha256", "") or "").strip()
+            if verify_sha256 and exp_cal_sha:
+                got_cal_sha = hashlib.sha256(cal_bytes).hexdigest()
+                if got_cal_sha != exp_cal_sha:
+                    raise ValueError(
+                        f"v4.0 conformal calibrator SHA-256 mismatch: expected {exp_cal_sha}, got {got_cal_sha}"
+                    )
+            cal_state = json.loads(cal_bytes.decode("utf-8"))
             model.attach_conformal_calibrator(HierarchicalMondrianConformalCalibrator.from_state_dict(cal_state))
         return model
 
@@ -603,14 +682,16 @@ def load_v30_warm_start_into_v40(
         raise FileNotFoundError(f"v3.0 init directory not found: {pdir}")
 
     wpath: Path | None = None
+    expected_sha256 = ""
     cfg_path = pdir / "config.json"
     if cfg_path.is_file():
         cfg_json = json.loads(cfg_path.read_text(encoding="utf-8"))
         fname = str(cfg_json.get("em_native_weights_filename", "")).strip()
+        expected_sha256 = str(cfg_json.get("em_native_weights_sha256", "")).strip()
         if fname and (pdir / fname).is_file():
             wpath = pdir / fname
     if wpath is None:
-        for cand in ("em_native_v30.safetensors", "em_native_v30.pt"):
+        for cand in ("em_native_v3_ga.safetensors", "em_native_v30.safetensors", "em_native_v30.pt"):
             if (pdir / cand).is_file():
                 wpath = pdir / cand
                 break
@@ -622,18 +703,24 @@ def load_v30_warm_start_into_v40(
     else:
         v30_sd = torch.load(wpath, map_location="cpu", weights_only=True)
 
+    got_sha256 = hash_adapter_state_dict(v30_sd)
+    if expected_sha256 and got_sha256 != expected_sha256:
+        raise ValueError(f"v3.0 warm-start SHA-256 mismatch: expected {expected_sha256}, got {got_sha256}")
+
+    if "virtual_slot_placeholders" not in v30_sd:
+        raise ValueError(f"Missing 'virtual_slot_placeholders' in v3.0 warm-start checkpoint {wpath}")
+
     dev = next(model.qwen_model.parameters()).device
     l0_ad = model.get_l0_adapter()
 
-    if "virtual_slot_placeholders" in v30_sd:
-        src_virt = v30_sd["virtual_slot_placeholders"].to(device=dev, dtype=torch.float32)
-        if src_virt.shape[0] != V30_NUM_SLOTS or src_virt.shape[1] != model.virtual_slot_placeholders.shape[1]:
-            raise ValueError(
-                f"Incompatible v3.0 virtual_slot_placeholders shape {tuple(src_virt.shape)} "
-                f"for v4.0 {tuple(model.virtual_slot_placeholders.shape)}"
-            )
-        with torch.no_grad():
-            model.virtual_slot_placeholders.data[:V30_NUM_SLOTS, :].copy_(src_virt)
+    src_virt = v30_sd["virtual_slot_placeholders"].to(device=dev, dtype=torch.float32)
+    if src_virt.shape[0] != V30_NUM_SLOTS or src_virt.shape[1] != model.virtual_slot_placeholders.shape[1]:
+        raise ValueError(
+            f"Incompatible v3.0 virtual_slot_placeholders shape {tuple(src_virt.shape)} "
+            f"for v4.0 {tuple(model.virtual_slot_placeholders.shape)}"
+        )
+    with torch.no_grad():
+        model.virtual_slot_placeholders.data[:V30_NUM_SLOTS, :].copy_(src_virt)
 
     l0_remap: dict[str, torch.Tensor] = {}
     remapped_tok = 0
@@ -649,22 +736,36 @@ def load_v30_warm_start_into_v40(
         l0_remap[sub_k] = v.to(device=dev)
 
     incompat = l0_ad.load_state_dict(l0_remap, strict=False)
+    if incompat.unexpected_keys:
+        raise RuntimeError(f"Unexpected keys during v3.0->v4.0 L0 warm-start: {list(incompat.unexpected_keys)}")
 
     lora_sub = {k[len("lora."):]: v for k, v in v30_sd.items() if k.startswith("lora.")}
     lora_res = load_em_adapter_state_dict(model.qwen_model, lora_sub) if lora_sub else {"loaded_tensors": 0}
+    text_cfg = getattr(model.qwen_model.config, "text_config", model.qwen_model.config)
+    n_hidden_layers = int(getattr(text_cfg, "num_hidden_layers", 0))
+    if n_hidden_layers >= 32 and int(lora_res["loaded_tensors"]) != 112:
+        raise RuntimeError(
+            f"Expected 112 LoRA tensors for 32+-layer Qwen3.5-4B warm-start, got {int(lora_res['loaded_tensors'])}"
+        )
 
     ortho_stats = (
         l0_ad.slot_tokenizer.reorthogonalize_v40_roles_against_legacy_()
         if reorthogonalize_v40_roles
-        else {"max_cross_dot": float("nan"), "max_new_gram_err": float("nan"), "legacy_rank": float("nan")}
+        else {"max_cross_dot": 0.0, "max_new_gram_err": 0.0, "legacy_rank": float("nan")}
     )
 
     stiefel_err = l0_ad.stiefel_pair.composite_gram_error()
     if stiefel_err >= 1e-6:
         raise RuntimeError(f"Post v3.0->v4.0 warm-start Stiefel error too high: {stiefel_err:.3e}")
+    if reorthogonalize_v40_roles:
+        if ortho_stats["max_cross_dot"] >= 1e-6:
+            raise RuntimeError(f"Post v3.0->v4.0 v40_ortho_max_cross_dot too high: {ortho_stats['max_cross_dot']:.3e}")
+        if ortho_stats["max_new_gram_err"] >= 1e-6:
+            raise RuntimeError(f"Post v3.0->v4.0 v40_ortho_gram_err too high: {ortho_stats['max_new_gram_err']:.3e}")
 
     return {
         "source_weights": str(wpath),
+        "v30_weights_sha256": got_sha256,
         "remapped_v30_tokenizer_tensors": remapped_tok,
         "l0_loaded_tensors": len(l0_remap),
         "l0_unexpected_keys": list(incompat.unexpected_keys),
@@ -683,6 +784,7 @@ __all__ = [
     "V40_NUM_SLOTS",
     "V40_SLOT_NAMES",
     "V40_SLOT_SENTINELS",
+    "classify_v40_prompt_mode",
     "extract_v40_semantic_role_anchors",
     "load_v30_warm_start_into_v40",
 ]

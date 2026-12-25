@@ -386,16 +386,21 @@ class OverlapTwoSourceSeparatorV40(nn.Module):
 
         Never fabricates two sources on identical-spectrum proper Gaussian mixtures or high-mu collisions!
         """
-        single = raw_iq.ndim == 1
-        x_iq = raw_iq.unsqueeze(0) if single else raw_iq
-        if not torch.is_complex(x_iq):
-            x_iq = torch.complex(x_iq[..., 0].float(), x_iq[..., 1].float()) if x_iq.shape[-1] == 2 else x_iq.to(torch.complex64)
-        else:
-            x_iq = x_iq.to(torch.complex64)
+        with torch.autocast(device_type=raw_iq.device.type, enabled=False):
+            single = raw_iq.ndim == 1
+            x_iq = raw_iq.unsqueeze(0) if single else raw_iq
+            if not torch.is_complex(x_iq):
+                x_iq = (
+                    torch.complex(x_iq[..., 0].float(), x_iq[..., 1].float())
+                    if x_iq.shape[-1] == 2
+                    else x_iq.float().to(torch.complex64)
+                )
+            else:
+                x_iq = x_iq.to(torch.complex64)
 
-        device = x_iq.device
-        B_sz, N = x_iq.shape
-        arr = x_iq.detach().resolve_conj().cpu().numpy()
+            device = x_iq.device
+            B_sz, N = x_iq.shape
+            arr = x_iq.detach().resolve_conj().cpu().numpy()
 
         if isinstance(overlap_hint, torch.Tensor):
             hints = [bool(v) for v in overlap_hint.reshape(-1).tolist()]
@@ -463,8 +468,8 @@ class OverlapTwoSourceSeparatorV40(nn.Module):
                     "c42_norm_excess": round(c42_norm, 4),
                 })
             else:
-                # If overlap was flagged upstream OR broadband near-Gaussian ambiguity detected (c42_norm < 0.15)
-                is_ambig = bool(hints[b] or (cand is not None) or (c42_norm < 0.12))
+                # If overlap was flagged upstream OR a candidate collision failed conditioning certification
+                is_ambig = bool(hints[b] or (cand is not None))
                 status = "OVERLAP_UNIDENTIFIABLE" if is_ambig else "SINGLE_OR_MISMATCH"
                 mu_v = float(cand["mu_tf"]) if cand is not None else 1.0
                 smin_v = float(cand["sigma_min"]) if cand is not None else 0.0

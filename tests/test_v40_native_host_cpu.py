@@ -62,6 +62,7 @@ from qwen35_em.streaming_complex_gdn_v40 import D_STREAM_V4, STREAM_V4_ODD_MASK 
 from qwen35_em.universal_em_invariants import D_CAF, D_CUM, D_HW, D_INST, D_ROI  # noqa: E402
 from qwen35_em.universal_slot_bank import D_UGATE, V30_NUM_SLOTS  # noqa: E402
 from qwen35_em.wild_rf_benchmark import _generate_base_waveform  # noqa: E402
+from qwen35_em.wild_rf_datasets import build_wideband_composite_scene  # noqa: E402
 
 
 class _TinyDummyTokenizer:
@@ -235,20 +236,33 @@ def test_pass2_v40_l0_adapter_65k_streaming_and_c1_to_c4() -> None:
     assert c1_diff < 1e-4, f"L0 C1 conjugation parity failed: {c1_diff:.3e}"
     assert c2_diff < 1e-4, f"L0 C2 conjugation parity failed: {c2_diff:.3e}"
 
-    # 2. Integrated C3 separation vs ambiguity inside L0
+    # 2. Integrated C3 separation vs single-source vs unidentifiable collision inside L0
     N = 8192
     t_ax = np.arange(N, dtype=np.float64) - 0.5 * (N - 1)
     mix_ch = (np.exp(1j * math.pi * (0.28 / N) * (t_ax * t_ax) - 1j * 2.0 * math.pi * 0.04 * t_ax) + 0.9 * np.exp(1j * 2.0 * math.pi * 0.14 * t_ax)).astype(np.complex64)
     mix_g = ((rng.standard_normal(N) + 1j * rng.standard_normal(N)) * math.sqrt(0.5)).astype(np.complex64)
+    iq_ofdm = _generate_base_waveform("OFDM", N, rng)[:N].astype(np.complex64)
+    w1 = _generate_base_waveform("OFDM", N, rng, narrowband=True)[:N]
+    w2 = _generate_base_waveform("QAM16", N, rng, narrowband=True)[:N]
+    mix_col, _ = build_wideband_composite_scene(
+        [(w1, -0.05, 0.0, 1.0, "OFDM"), (w2, -0.025, 0.2, 1.0, "QAM16")],
+        out_len=N,
+        noise_snr_db=12.0,
+        seed=123,
+    )
     with torch.no_grad():
         r_ch = ad.extract_33_slots_from_raw_iq(torch.from_numpy(mix_ch).unsqueeze(0))
         r_g = ad.extract_33_slots_from_raw_iq(torch.from_numpy(mix_g).unsqueeze(0))
+        r_ofdm = ad.extract_33_slots_from_raw_iq(torch.from_numpy(iq_ofdm).unsqueeze(0))
+        r_col = ad.extract_33_slots_from_raw_iq(torch.from_numpy(mix_col).unsqueeze(0))
     assert r_ch["telemetry"][0]["v40_sep"]["sep_status"] == "RESOLVED_2SRC"
-    assert r_g["telemetry"][0]["v40_sep"]["sep_status"] == "OVERLAP_UNIDENTIFIABLE"
+    assert r_g["telemetry"][0]["v40_sep"]["sep_status"] == "SINGLE_OR_MISMATCH"
+    assert r_ofdm["telemetry"][0]["v40_sep"]["sep_status"] == "SINGLE_OR_MISMATCH"
+    assert r_col["telemetry"][0]["v40_sep"]["sep_status"] == "OVERLAP_UNIDENTIFIABLE"
 
     print(
         f"[PASS V40-2] L0 v4.0 Adapter: Stiefel={st_err:.2e}, N=65536 O(N) stream verified, "
-        f"C1_conj={c1_diff:.2e}, C2_conj={c2_diff:.2e}, C3 RESOLVED_2SRC & OVERLAP_UNIDENTIFIABLE OK!"
+        f"C1_conj={c1_diff:.2e}, C2_conj={c2_diff:.2e}, C3 RESOLVED_2SRC / SINGLE_OR_MISMATCH / OVERLAP_UNIDENTIFIABLE OK!"
     )
 
 

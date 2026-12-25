@@ -518,19 +518,20 @@ class HardwareDeconfoundedSpectralCoherenceOp(nn.Module):
 
     @torch.no_grad()
     def forward(self, raw_iq: torch.Tensor) -> dict[str, Any]:
-        single = raw_iq.ndim == 1
-        x_iq = raw_iq.unsqueeze(0) if single else raw_iq
-        if not torch.is_complex(x_iq):
-            if x_iq.shape[-1] == 2:
-                x_iq = torch.complex(x_iq[..., 0].float(), x_iq[..., 1].float())
+        with torch.autocast(device_type=raw_iq.device.type, enabled=False):
+            single = raw_iq.ndim == 1
+            x_iq = raw_iq.unsqueeze(0) if single else raw_iq
+            if not torch.is_complex(x_iq):
+                if x_iq.shape[-1] == 2:
+                    x_iq = torch.complex(x_iq[..., 0].float(), x_iq[..., 1].float())
+                else:
+                    x_iq = x_iq.float().to(torch.complex64)
             else:
                 x_iq = x_iq.to(torch.complex64)
-        else:
-            x_iq = x_iq.to(torch.complex64)
 
-        device = x_iq.device
-        B_sz = x_iq.shape[0]
-        arr = x_iq.detach().resolve_conj().cpu().numpy()
+            device = x_iq.device
+            B_sz = x_iq.shape[0]
+            arr = x_iq.detach().resolve_conj().cpu().numpy()
 
         feats_list = []
         tele_list = []

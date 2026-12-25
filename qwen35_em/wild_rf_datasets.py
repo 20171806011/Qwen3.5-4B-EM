@@ -30,6 +30,72 @@ import numpy as np
 
 from .em_operator_frontend import load_iq_capture
 
+try:
+    from .hierarchical_conformal_v40 import (
+        CANONICAL_SUPERFAMILIES,
+        MOD_TO_SUPERFAMILY,
+        map_mod_to_superfamily,
+    )
+except ImportError:  # pragma: no cover - standalone fallback
+    CANONICAL_SUPERFAMILIES = (
+        "FSK_CPM",
+        "OOK_ASK",
+        "PSK_QAM",
+        "OFDM",
+        "CSS",
+        "FM_ANALOG",
+        "MULTI_EMITTER",
+    )
+    MOD_TO_SUPERFAMILY = {
+        "FSK": "FSK_CPM",
+        "FSK_2": "FSK_CPM",
+        "GFSK": "FSK_CPM",
+        "GMSK": "FSK_CPM",
+        "MSK": "FSK_CPM",
+        "CPM": "FSK_CPM",
+        "OOK": "OOK_ASK",
+        "ASK": "OOK_ASK",
+        "OOK_ADSB": "OOK_ASK",
+        "PSK": "PSK_QAM",
+        "BPSK": "PSK_QAM",
+        "QPSK": "PSK_QAM",
+        "D8PSK": "PSK_QAM",
+        "DQPSK": "PSK_QAM",
+        "QAM": "PSK_QAM",
+        "QAM16": "PSK_QAM",
+        "QAM64": "PSK_QAM",
+        "OFDM": "OFDM",
+        "CSS": "CSS",
+        "LORA_CSS": "CSS",
+        "FM": "FM_ANALOG",
+        "WBFM": "FM_ANALOG",
+        "AM": "FM_ANALOG",
+        "MULTI_EMITTER": "MULTI_EMITTER",
+        "CW": "MULTI_EMITTER",
+        "DSSS": "DSSS_SPREAD",
+        "FHSS": "FHSS_SPREAD",
+    }
+
+    def map_mod_to_superfamily(modulation_or_protocol: str) -> str:
+        key = str(modulation_or_protocol).strip().upper()
+        if key in MOD_TO_SUPERFAMILY:
+            return MOD_TO_SUPERFAMILY[key]
+        if "OFDM" in key:
+            return "OFDM"
+        if "CSS" in key or "LORA" in key:
+            return "CSS"
+        if "OOK" in key or "ASK" in key:
+            return "OOK_ASK"
+        if "FSK" in key or "MSK" in key or "CPM" in key:
+            return "FSK_CPM"
+        if "PSK" in key or "QAM" in key:
+            return "PSK_QAM"
+        if "WBFM" in key or "FM" in key or key == "AM":
+            return "FM_ANALOG"
+        if "MULTI" in key or "CW" in key:
+            return "MULTI_EMITTER"
+        return key
+
 ENV_WILD_RF_CACHE: str = "QWEN35_EM_WILD_RF_CACHE"
 DEFAULT_USER_AGENT: str = "Qwen35-EM-WildRF-Survey/1.0 (+https://github.com/QwenLM)"
 MIN_VALID_RMS: float = 1e-6
@@ -72,8 +138,11 @@ DATATYPE_FRAME_BYTES: dict[str, int] = {
     "ri16_le": 2,
     "ri16_be": 2,
     "ci8": 2,
+    "ci8_le": 2,
     "i8": 2,
+    "i8_le": 2,
     "cs8": 2,
+    "cs8_le": 2,
     "cu8": 2,
     "u8": 2,
     "rtlsdr": 2,
@@ -105,8 +174,11 @@ DATATYPE_DEFAULT_EXT: dict[str, str] = {
     "sc16_be": ".sc16",
     "ri16": ".ri16",
     "ci8": ".ci8",
+    "ci8_le": ".ci8",
     "i8": ".ci8",
+    "i8_le": ".ci8",
     "cs8": ".ci8",
+    "cs8_le": ".ci8",
     "cu8": ".cu8",
     "u8": ".cu8",
     "rtlsdr": ".cu8",
@@ -799,6 +871,543 @@ _EXPANDED_SURVEY_SOURCES: tuple[WildRFCaptureSpec, ...] = (
 
 SURVEY_SOURCES = SURVEY_SOURCES + _EXPANDED_SURVEY_SOURCES
 
+# ---------------------------------------------------------------------------
+# v4.0 Wild RF Corpus Expansion (independent real-hardware acquisitions for
+# under-calibrated physical super-families + INFO_OK SAT_PSK calibration)
+# ---------------------------------------------------------------------------
+
+_DRAMIREZBE_FM_RAW = "https://raw.githubusercontent.com/dramirezbe/DataBase-IQ-FM-88MHz-108MHz/main"
+_LCLINKOUS_FM_RAW = "https://raw.githubusercontent.com/LC-Linkous/hackRF_python/main/hackrfpy/tests/fm_reference"
+_CODEISFIRE_NR_RAW = "https://raw.githubusercontent.com/CodeIsFire/GNU-RADIO/main/IQsamples"
+_OSU_LORA_DAY1 = "https://research.engr.oregonstate.edu/hamdaoui/RFFP-dataset/LoRa-Dataset/Diff_Days_Indoor_Setup/Day1"
+
+
+def _zenodo_sigmf_v40_spec(
+    capture_id: str,
+    protocol: str,
+    modulation_family: str,
+    record_id: int,
+    stem: str,
+    datatype: str,
+    sample_rate_hz: float,
+    center_freq_hz: float,
+    hardware: str,
+    max_download_bytes: int,
+    description: str,
+) -> WildRFCaptureSpec:
+    base = f"https://zenodo.org/api/records/{record_id}/files/{stem}"
+    return WildRFCaptureSpec(
+        capture_id=capture_id,
+        protocol=protocol,
+        modulation_family=modulation_family,
+        source_name=f"Zenodo ({record_id})",
+        source_url=f"{base}.sigmf-data/content",
+        meta_url=f"{base}.sigmf-meta/content",
+        license="CC-BY-4.0",
+        datatype=datatype,
+        sample_rate_hz=sample_rate_hz,
+        center_freq_hz=center_freq_hz,
+        hardware=hardware,
+        is_wideband_multi_emitter=False,
+        max_download_bytes=max_download_bytes,
+        description=description,
+    )
+
+
+_V40_EXPANSION_SOURCES: tuple[WildRFCaptureSpec, ...] = (
+    # --- WIFI_OFDM (+16 independent 802.11ac OFDM recordings from Zenodo 10450181 -> OFDM +16) ---
+    *(
+        WildRFCaptureSpec(
+            capture_id=f"wifi_ofdm_z10450181_{mcs.lower()}_{rep}",
+            protocol="WIFI_OFDM",
+            modulation_family="OFDM",
+            source_name="Zenodo (10450181)",
+            source_url=f"https://zenodo.org/api/records/10450181/files/WLAN_laptop_refMeas_{mcs}_{rep}.bin/content",
+            meta_url=None,
+            license="CC-BY-4.0",
+            datatype="cf64_le",
+            sample_rate_hz=200_000_000.0,
+            center_freq_hz=2_467_000_000.0,
+            hardware="Intel 8265NGW / NI PXIe-5840",
+            is_wideband_multi_emitter=False,
+            max_download_bytes=2 * 1024 * 1024,
+            description=f"IEEE 802.11ac OFDM 20 MHz ch12 {mcs} {rep} chamber IQ recording",
+        )
+        for mcs in ("M3", "M5", "M6", "M8")
+        for rep in ("rep1", "rep2", "rep3", "rep4")
+    ),
+
+    # --- NR5G_OFDM (+5 independent over-the-air 5G NR captures -> OFDM +5) ---
+    WildRFCaptureSpec(
+        capture_id="nr5g_ofdm_codeisfire_15m36",
+        protocol="NR5G_OFDM",
+        modulation_family="OFDM",
+        source_name="CodeIsFire/GNU-RADIO (SigMF)",
+        source_url=f"{_CODEISFIRE_NR_RAW}/rx-waveform-td-rec-0-2023_02_23-17_01_38_653.sigmf-data",
+        meta_url=f"{_CODEISFIRE_NR_RAW}/rx-waveform-td-rec-0-2023_02_23-17_01_38_653.sigmf-meta",
+        license="MIT",
+        datatype="cf32_le",
+        sample_rate_hz=15_360_000.0,
+        center_freq_hz=3_600_000_000.0,
+        hardware="USRP X310",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=2 * 1024 * 1024,
+        description="5G NR FR1 downlink waveform (15.36 MS/s, USRP X310)",
+    ),
+    WildRFCaptureSpec(
+        capture_id="nr5g_ofdm_codeisfire_30m72",
+        protocol="NR5G_OFDM",
+        modulation_family="OFDM",
+        source_name="CodeIsFire/GNU-RADIO (SigMF)",
+        source_url=f"{_CODEISFIRE_NR_RAW}/rx-waveform-td-rec-0-2023_02_23-17_02_40_875.sigmf-data",
+        meta_url=f"{_CODEISFIRE_NR_RAW}/rx-waveform-td-rec-0-2023_02_23-17_02_40_875.sigmf-meta",
+        license="MIT",
+        datatype="cf32_le",
+        sample_rate_hz=30_720_000.0,
+        center_freq_hz=3_600_000_000.0,
+        hardware="USRP X310",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=2 * 1024 * 1024,
+        description="5G NR FR1 downlink waveform (30.72 MS/s, USRP X310)",
+    ),
+
+    # --- LORA_CSS (+25 independent LoPy4 devices from OSU NetSTAR LoRa RFFP -> CSS +25) ---
+    *(
+        WildRFCaptureSpec(
+            capture_id=f"lora_css_osu_day1_dev{dev:02d}",
+            protocol="LORA_CSS",
+            modulation_family="CSS",
+            source_name="OSU NetSTAR Lab (LoRa RFFP)",
+            source_url=f"{_OSU_LORA_DAY1}/Device{dev}/IQ_1.dat",
+            meta_url=None,
+            license="OSU-Academic-Research",
+            datatype="cf32_le",
+            sample_rate_hz=1_000_000.0,
+            center_freq_hz=915_000_000.0,
+            hardware="USRP B210 / Pycom LoPy4",
+            is_wideband_multi_emitter=False,
+            max_download_bytes=2 * 1024 * 1024,
+            description=f"915 MHz over-the-air LoRa CSS frame from distinct transmitter Device{dev} (USRP B210)",
+        )
+        for dev in range(1, 26)
+    ),
+
+    # --- CW_HF_WAV (+24 stereo 2-ch PCM WAV wideband HF captures -> MULTI_EMITTER +24) ---
+    *(
+        WildRFCaptureSpec(
+            capture_id=f"cw_hf_wav_kc2lrc_{hhmm}",
+            protocol="CW_HF_WAV",
+            modulation_family="MULTI_EMITTER",
+            source_name="Zenodo (858422)",
+            source_url=f"https://zenodo.org/api/records/858422/files/KC2LRC_20170821_{hhmm}_14091kHz.wav/content",
+            meta_url=None,
+            license="CC-BY-4.0",
+            datatype="wav_iq",
+            sample_rate_hz=192_000.0,
+            center_freq_hz=14_091_000.0,
+            hardware="20m Wideband SDR (stereo IQ WAV)",
+            is_wideband_multi_emitter=True,
+            max_download_bytes=2 * 1024 * 1024,
+            description=f"20m CW wideband stereo 2-ch PCM WAV IQ recording ({hhmm} UTC)",
+        )
+        for hhmm in ("133000", "134500", "140000", "141500", "143000", "150000", "151500", "153000")
+    ),
+    *(
+        WildRFCaptureSpec(
+            capture_id=f"cw_hf_wav_vu2ptt_30m_{tag.lower()}",
+            protocol="CW_HF_WAV",
+            modulation_family="MULTI_EMITTER",
+            source_name="Zenodo (851363)",
+            source_url=f"https://zenodo.org/api/records/851363/files/VU2PTT_wideband_10029_10221kHz_20170821_{tag}.wav/content",
+            meta_url=None,
+            license="CC-BY-4.0",
+            datatype="wav_iq",
+            sample_rate_hz=192_000.0,
+            center_freq_hz=10_125_000.0,
+            hardware="30m Wideband SDR (stereo IQ WAV)",
+            is_wideband_multi_emitter=True,
+            max_download_bytes=2 * 1024 * 1024,
+            description=f"30m wideband stereo 2-ch PCM WAV IQ recording ({tag})",
+        )
+        for tag in ("1430UT", "1500UT", "1600UT", "1700UT", "1800UT", "1900UT", "2000UT", "2045UT")
+    ),
+    *(
+        WildRFCaptureSpec(
+            capture_id=f"cw_hf_wav_vu2ptt_40m_{tag.lower()}",
+            protocol="CW_HF_WAV",
+            modulation_family="MULTI_EMITTER",
+            source_name="Zenodo (848699)",
+            source_url=f"https://zenodo.org/api/records/848699/files/VU2PTT_wideband_6974_7166kHz_20170821_{tag}.wav/content",
+            meta_url=None,
+            license="CC-BY-4.0",
+            datatype="wav_iq",
+            sample_rate_hz=192_000.0,
+            center_freq_hz=7_070_000.0,
+            hardware="40m Wideband SDR (stereo IQ WAV)",
+            is_wideband_multi_emitter=True,
+            max_download_bytes=2 * 1024 * 1024,
+            description=f"40m wideband stereo 2-ch PCM WAV IQ recording ({tag})",
+        )
+        for tag in ("1730UT", "1745UT", "1800UT", "1815UT", "1830UT", "1845UT", "1900UT", "1915UT")
+    ),
+
+    # --- FM_WBFM (+28 independent real-hardware WBFM captures -> FM_ANALOG +28) ---
+    *(
+        WildRFCaptureSpec(
+            capture_id=f"fm_wbfm_hackrf_98m_rec{idx:02d}",
+            protocol="FM_WBFM",
+            modulation_family="WBFM",
+            source_name="dramirezbe/DataBase-IQ-FM (SigMF)",
+            source_url=f"{_DRAMIREZBE_FM_RAW}/{idx:02d}_98MHz_20Ms_L16dB_G16dB_NoAmp.sigmf-data",
+            meta_url=f"{_DRAMIREZBE_FM_RAW}/{idx:02d}_98MHz_20Ms_L16dB_G16dB_NoAmp.sigmf-meta",
+            license="Public-Research",
+            datatype="ci8_le",
+            sample_rate_hz=20_000_000.0,
+            center_freq_hz=98_000_000.0,
+            hardware="HackRF One",
+            is_wideband_multi_emitter=False,
+            max_download_bytes=1024 * 1024,
+            description=f"88-108 MHz FM broadcast band off-air HackRF capture #{idx:02d} (20 MS/s)",
+        )
+        for idx in range(1, 25)
+    ),
+    WildRFCaptureSpec(
+        capture_id="fm_wbfm_hackrf_98m1_8m",
+        protocol="FM_WBFM",
+        modulation_family="WBFM",
+        source_name="LC-Linkous/hackRF_python (SigMF)",
+        source_url=f"{_LCLINKOUS_FM_RAW}/fm_98.1MHz_8Msps.iq",
+        meta_url=f"{_LCLINKOUS_FM_RAW}/fm_98.1MHz_8Msps.sigmf-meta",
+        license="GPL-2.0",
+        datatype="ci8",
+        sample_rate_hz=8_000_000.0,
+        center_freq_hz=98_100_000.0,
+        hardware="HackRF One",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=1024 * 1024,
+        description="98.1 MHz WBFM off-air capture (HackRF One, 8 MS/s)",
+    ),
+    WildRFCaptureSpec(
+        capture_id="fm_wbfm_hackrf_103m7_8m",
+        protocol="FM_WBFM",
+        modulation_family="WBFM",
+        source_name="LC-Linkous/hackRF_python (SigMF)",
+        source_url=f"{_LCLINKOUS_FM_RAW}/fm_103.7MHz_8Msps.iq",
+        meta_url=f"{_LCLINKOUS_FM_RAW}/fm_103.7MHz_8Msps.sigmf-meta",
+        license="GPL-2.0",
+        datatype="ci8",
+        sample_rate_hz=8_000_000.0,
+        center_freq_hz=103_700_000.0,
+        hardware="HackRF One",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=1024 * 1024,
+        description="103.7 MHz WBFM off-air capture (HackRF One, 8 MS/s)",
+    ),
+    WildRFCaptureSpec(
+        capture_id="fm_wbfm_baghdad_100m5_rtlsdr",
+        protocol="FM_WBFM",
+        modulation_family="WBFM",
+        source_name="antoniofloresgil/digitalsignalprocessing (SigMF)",
+        source_url="https://raw.githubusercontent.com/antoniofloresgil/digitalsignalprocessing/main/chapters/data/baghdad-fm-100-5.sigmf-data",
+        meta_url="https://raw.githubusercontent.com/antoniofloresgil/digitalsignalprocessing/main/chapters/data/baghdad-fm-100-5.sigmf-meta",
+        license="CC-BY-4.0",
+        datatype="cu8",
+        sample_rate_hz=2_048_000.0,
+        center_freq_hz=100_500_000.0,
+        hardware="RTL-SDR V3",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=1024 * 1024,
+        description="100.5 MHz FM broadcast off-air capture (RTL-SDR V3, 2.048 MS/s)",
+    ),
+    WildRFCaptureSpec(
+        capture_id="fm_wbfm_swinney_raw10",
+        protocol="FM_WBFM",
+        modulation_family="WBFM",
+        source_name="BothrosAspro/gnss-interference-report (SigMF)",
+        source_url="https://raw.githubusercontent.com/BothrosAspro/gnss-interference-report/main/data/public/swinney_SingleFM_Training_raw_10.sigmf-data",
+        meta_url="https://raw.githubusercontent.com/BothrosAspro/gnss-interference-report/main/data/public/swinney_SingleFM_Training_raw_10.sigmf-meta",
+        license="CC-BY-4.0",
+        datatype="cf32_le",
+        sample_rate_hz=16_368_000.0,
+        center_freq_hz=1_575_420_000.0,
+        hardware="GNSS SDR RX",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=2 * 1024 * 1024,
+        description="Single FM-chirp interference RF capture (16.368 MS/s)",
+    ),
+
+    # --- SAT_PSK (+20 INFO_OK verified real-hardware satellite captures -> PSK_QAM INFO_OK >= 20 train) ---
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_celesta_1925_z6907821",
+        "SAT_PSK",
+        "PSK",
+        6907821,
+        "CELESTA_2022-07-24T19_25_49",
+        "ci16_le",
+        40_000.0,
+        436_500_000.0,
+        "USRP B205mini",
+        4 * 1024 * 1024,
+        "CELESTA Vega-C MEO CubeSat 436.5 MHz telemetry beacon",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_easat2_1x_z5876090",
+        "SAT_PSK",
+        "PSK",
+        5876090,
+        "EASAT-2_2022-01-16T17%3A52%3A17.133941_1x",
+        "ci16_le",
+        3_840_000.0,
+        436_500_000.0,
+        "ATA antenna 1f / USRP N320",
+        4 * 1024 * 1024,
+        "EASAT-2 / PocketQube 436.5 MHz ATA antenna 1f capture",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_astrobio_1925_z6907821",
+        "SAT_PSK",
+        "PSK",
+        6907821,
+        "ASTROBIO_2022-07-24T19_25_49",
+        "ci16_le",
+        40_000.0,
+        437_425_000.0,
+        "USRP B205mini",
+        4 * 1024 * 1024,
+        "ASTROBIO Vega-C MEO CubeSat 437.425 MHz telemetry beacon (19:25:49 UTC)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_hmap_1500_5cx_z7416081",
+        "SAT_PSK",
+        "PSK",
+        7416081,
+        "HMAP_2022-11-16T15%3A00%3A55_5cx",
+        "ci16_le",
+        1_920_000.0,
+        8_451_500_000.0,
+        "ATA antenna 5c / USRP N321",
+        4 * 1024 * 1024,
+        "Artemis I LunaH-Map X-band telemetry (15:00:55, antenna 5c)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_mtcube2_1929_z6907821",
+        "SAT_PSK",
+        "PSK",
+        6907821,
+        "MTCube2_2022-07-24T19_29_02",
+        "ci16_le",
+        40_000.0,
+        436_750_000.0,
+        "USRP B205mini",
+        4 * 1024 * 1024,
+        "MTCube2 Vega-C MEO CubeSat 436.75 MHz telemetry beacon",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_juice_1a_z7856893",
+        "SAT_PSK",
+        "PSK",
+        7856893,
+        "JUICE_2023-04-15T05%3A33%3A31_1a",
+        "ci8",
+        2_048_000.0,
+        8_436_000_000.0,
+        "ATA antenna 1a / USRP N321",
+        2 * 1024 * 1024,
+        "ESA JUICE X-band telemetry (ATA antenna 1a)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_juice_5c_z7856895",
+        "SAT_PSK",
+        "PSK",
+        7856895,
+        "JUICE_2023-04-15T05%3A33%3A31_5c",
+        "ci8",
+        2_048_000.0,
+        8_436_000_000.0,
+        "ATA antenna 5c / USRP N320",
+        2 * 1024 * 1024,
+        "ESA JUICE X-band telemetry (ATA antenna 5c)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_mmx_0x_z24338486",
+        "SAT_PSK",
+        "PSK",
+        24338486,
+        "MMX_2026-10-20T09%3A46%3A28.352426_0x",
+        "ci8",
+        2_048_000.0,
+        8_433_700_000.0,
+        "ATA antenna 1a / USRP N321",
+        2 * 1024 * 1024,
+        "JAXA MMX X-band telemetry (ATA antenna 1a)",
+    ),
+    WildRFCaptureSpec(
+        capture_id="sat_psk_qb50_wav_z6402965",
+        protocol="SAT_PSK",
+        modulation_family="PSK",
+        source_name="Zenodo (6402965)",
+        source_url="https://zenodo.org/api/records/6402965/files/qb50-436500kHz-2017-05-29-182529.wav/content",
+        meta_url=None,
+        license="CC-BY-4.0",
+        datatype="wav_iq",
+        sample_rate_hz=3_000_000.0,
+        center_freq_hz=436_500_000.0,
+        hardware="Wideband SDR (stereo IQ WAV)",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=2 * 1024 * 1024,
+        description="QB50-ISS CubeSats 436.5 MHz stereo IQ WAV capture",
+    ),
+    WildRFCaptureSpec(
+        capture_id="sat_psk_pslv_wav_z6403199",
+        protocol="SAT_PSK",
+        modulation_family="PSK",
+        source_name="Zenodo (6403199)",
+        source_url="https://zenodo.org/api/records/6403199/files/pslv-436500kHz-2018-01-13-095446.wav/content",
+        meta_url=None,
+        license="CC-BY-4.0",
+        datatype="wav_iq",
+        sample_rate_hz=4_000_000.0,
+        center_freq_hz=436_500_000.0,
+        hardware="Wideband SDR (stereo IQ WAV)",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=2 * 1024 * 1024,
+        description="PSLV 2018-004 CubeSats 436.5 MHz stereo IQ WAV capture",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_roman_0850_z22671458",
+        "SAT_PSK",
+        "PSK",
+        22671458,
+        "Roman_2026-08-31T08_50_59_carrier",
+        "ci16_le",
+        256_000.0,
+        2_258_078_000.0,
+        "ATA antenna 1d / USRP N321",
+        2 * 1024 * 1024,
+        "Roman Space Telescope S-band telemetry carrier (08:50:59 UTC)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_roman_0850_low_z22671458",
+        "SAT_PSK",
+        "PSK",
+        22671458,
+        "Roman_2026-08-31T08_50_59_subcarrier_low",
+        "ci16_le",
+        256_000.0,
+        2_256_378_000.0,
+        "ATA antenna 1d / USRP N321",
+        4 * 1024 * 1024,
+        "Roman Space Telescope S-band telemetry lower subcarrier (08:50:59 UTC)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_ce5_loi2_b0_z4298984",
+        "SAT_PSK",
+        "PSK",
+        4298984,
+        "CE5_2020-11-29T09%3A20%3A13.661224_0x_0",
+        "cf32_le",
+        240_000.0,
+        8_463_775_000.0,
+        "ATA antenna 1h / USRP N321",
+        2 * 1024 * 1024,
+        "Chang'e 5 X-band telemetry during LOI-2 (8463.7 MHz)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_ce5_loi2_b1_z4302444",
+        "SAT_PSK",
+        "PSK",
+        4302444,
+        "CE5_2020-11-29T09%3A20%3A13.661224_0x_1",
+        "cf32_le",
+        240_000.0,
+        8_471_252_500.0,
+        "ATA antenna 1h / USRP N321",
+        2 * 1024 * 1024,
+        "Chang'e 5 X-band telemetry during LOI-2 (8471.2 MHz)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_ce5_loi2_b2_z4309173",
+        "SAT_PSK",
+        "PSK",
+        4309173,
+        "CE5_2020-11-29T09%3A20%3A13.661224_0x_2",
+        "cf32_le",
+        240_000.0,
+        8_478_724_150.0,
+        "ATA antenna 1h / USRP N321",
+        2 * 1024 * 1024,
+        "Chang'e 5 X-band telemetry during LOI-2 (8478.7 MHz)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_ce5_loi2_b3_z4311194",
+        "SAT_PSK",
+        "PSK",
+        4311194,
+        "CE5_2020-11-29T09%3A20%3A13.661224_0x_3",
+        "cf32_le",
+        240_000.0,
+        8_486_285_000.0,
+        "ATA antenna 1h / USRP N321",
+        2 * 1024 * 1024,
+        "Chang'e 5 X-band telemetry during LOI-2 (8486.2 MHz)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_hera_p1_z14060729",
+        "SAT_PSK",
+        "PSK",
+        14060729,
+        "HERA_2024-10-07T16_24_x",
+        "ci16_le",
+        6_144_000.0,
+        8_435_000_000.0,
+        "ATA antenna 1a / USRP N321",
+        4 * 1024 * 1024,
+        "ESA Hera X-band telemetry post-launch part 1/2",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_galileo_e31_1hx_z4099129",
+        "SAT_PSK",
+        "PSK",
+        4099129,
+        "ATA_Galileo_E31_2ant_2pol_1hx",
+        "ci16_le",
+        30_720_000.0,
+        1_575_420_000.0,
+        "ATA antenna 1h / USRP N32x",
+        4 * 1024 * 1024,
+        "Galileo E31 E1-band navigation signal (ATA antenna 1h)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_galileo_e31_4gx_z4099129",
+        "SAT_PSK",
+        "PSK",
+        4099129,
+        "ATA_Galileo_E31_2ant_2pol_4gx",
+        "ci16_le",
+        30_720_000.0,
+        1_575_420_000.0,
+        "ATA antenna 4g / USRP N32x",
+        4 * 1024 * 1024,
+        "Galileo E31 E1-band navigation signal (ATA antenna 4g)",
+    ),
+    _zenodo_sigmf_v40_spec(
+        "sat_psk_astrobio_1847_z6907821",
+        "SAT_PSK",
+        "PSK",
+        6907821,
+        "ASTROBIO_2022-07-24T18_47_38",
+        "ci16_le",
+        40_000.0,
+        437_425_000.0,
+        "USRP B205mini",
+        4 * 1024 * 1024,
+        "ASTROBIO Vega-C MEO CubeSat 437.425 MHz telemetry beacon",
+    ),
+)
+
+_V40_EXPANSION_IDS: frozenset[str] = frozenset(s.capture_id for s in _V40_EXPANSION_SOURCES)
+SURVEY_SOURCES = SURVEY_SOURCES + _V40_EXPANSION_SOURCES
+
 
 def _frame_bytes_for_datatype(datatype: str) -> int:
     fmt = datatype.strip().lower()
@@ -1114,8 +1723,8 @@ def load_wild_iq_file(
         return iq, meta
 
     # Delegate standard formats supported cleanly by em_operator_frontend when aligned,
-    # while handling ci8/i8/cs8, ci16_be/sc16_be, ci32/sc32, ri16, cf64_be, and exact frame truncation directly.
-    if fmt in ("ci8", "i8", "cs8"):
+    # while handling ci8/ci8_le/i8/cs8, ci16_be/sc16_be, ci32/sc32, ri16, cf64_be, and exact frame truncation directly.
+    if fmt in ("ci8", "ci8_le", "i8", "i8_le", "cs8", "cs8_le"):
         frame_bytes = 2
         file_bytes = path.stat().st_size
         avail_samples = max(0, (file_bytes // frame_bytes) - offset_samples)
@@ -1239,11 +1848,22 @@ def download_wild_rf_corpus(
             existing_by_id = {}
 
     catalog = tuple(SURVEY_SOURCES if sources is None else sources)
+    full_catalog_mode = (sources is None) and (protocols is None) and (max_captures < 0)
     if protocols is not None:
         wanted = {str(p).strip().upper() for p in protocols}
         catalog = tuple(s for s in catalog if s.protocol.upper() in wanted)
     if max_captures >= 0:
         catalog = catalog[: int(max_captures)]
+
+    cat_ids = [s.capture_id for s in catalog]
+    cat_urls = [s.source_url for s in catalog]
+    assert len(cat_ids) == len(set(cat_ids)), "Duplicate capture_id in wild RF catalog!"
+    assert len(cat_urls) == len(set(cat_urls)), "Duplicate source_url in wild RF catalog!"
+    for s in catalog:
+        if any(s.source_url.lower().endswith(ext) for ext in REJECTED_AUDIO_EXTENSIONS) or (
+            s.datatype.strip().lower() in REJECTED_AUDIO_FORMATS
+        ):
+            raise ValueError(f"Demodulated audio source rejected in catalog: {s.capture_id}")
 
     entries: list[dict[str, Any]] = []
     for spec in catalog:
@@ -1398,6 +2018,14 @@ def download_wild_rf_corpus(
         entries.append(entry)
 
     verified_entries = [e for e in entries if e.get("verified")]
+    verified_shas = [str(e.get("sha256", "")) for e in verified_entries]
+    assert all(verified_shas) and len(verified_shas) == len(set(verified_shas)), (
+        "Duplicate or missing SHA-256 among verified wild RF captures!"
+    )
+    if full_catalog_mode:
+        assert all(int(e.get("num_samples", 0)) >= 8192 for e in verified_entries), (
+            "Full-corpus verified wild capture has num_samples < 8192!"
+        )
     verified_protocols = sorted({str(e["protocol"]) for e in verified_entries})
     manifest: dict[str, Any] = {
         "schema_version": "1.0",
@@ -1690,8 +2318,24 @@ def build_capture_disjoint_wild_split(
     """
     unseen_set = {str(p).strip().upper() for p in unseen_ood_protocols}
     caps = load_cached_wild_captures(cache_dir, verified_only=True)
+
+    cap_ids_all = [str(c.get("capture_id", "")) for c in caps]
+    cap_urls_all = [str(c.get("source_url", "")) for c in caps if c.get("source_url")]
+    cap_shas_all = [str(c.get("sha256", "")) for c in caps if c.get("sha256")]
+    assert all(cap_ids_all) and len(cap_ids_all) == len(set(cap_ids_all)), "Duplicate capture_id in cached wild captures!"
+    assert len(cap_urls_all) == len(set(cap_urls_all)), "Duplicate source_url in cached wild captures!"
+    assert len(cap_shas_all) == len(caps) and len(cap_shas_all) == len(set(cap_shas_all)), (
+        "Duplicate or missing SHA-256 in cached wild captures!"
+    )
+
     by_proto: dict[str, list[dict[str, Any]]] = {}
     for c in caps:
+        iq_arr = np.asarray(c["iq"], dtype=np.complex64).reshape(-1)
+        assert iq_arr.size >= 8192, f"Capture {c['capture_id']} has num_samples={iq_arr.size} < 8192!"
+        assert np.all(np.isfinite(iq_arr.real)) and np.all(np.isfinite(iq_arr.imag)), (
+            f"Capture {c['capture_id']} contains non-finite IQ samples!"
+        )
+        assert _compute_rms(iq_arr) > MIN_VALID_RMS, f"Capture {c['capture_id']} is silent (rms <= {MIN_VALID_RMS})!"
         proto = str(c.get("protocol", "")).strip().upper()
         if not proto:
             continue
@@ -1703,9 +2347,12 @@ def build_capture_disjoint_wild_split(
 
     for proto in sorted(by_proto.keys()):
         group = sorted(by_proto[proto], key=lambda d: str(d.get("capture_id", "")))
-        if proto in unseen_set or len(group) < 2:
+        if proto in unseen_set:
             test_unseen_caps.extend(group)
             continue
+        assert len(group) >= 2, (
+            f"Non-unseen protocol {proto!r} has len(group)={len(group)} < 2; refusing silent OOD routing!"
+        )
         n = len(group)
         if n >= 20:
             n_test = max(5, int(round(0.25 * n)))
@@ -1730,10 +2377,25 @@ def build_capture_disjoint_wild_split(
     train_protos = sorted({str(c["protocol"]).upper() for c in train_caps})
     unseen_protos = sorted({str(c["protocol"]).upper() for c in test_unseen_caps})
 
-    assert train_ids.isdisjoint(test_seen_ids), "Capture ID leakage between wild train and test_seen!"
-    assert train_ids.isdisjoint(test_unseen_ids), "Capture ID leakage between wild train and test_unseen!"
+    assert train_ids.isdisjoint(test_seen_ids | test_unseen_ids), "Capture ID leakage between wild train and eval splits!"
     assert test_seen_ids.isdisjoint(test_unseen_ids), "Capture ID leakage between wild test_seen and test_unseen!"
     assert set(train_protos).isdisjoint(set(unseen_protos)), "Protocol leakage into unseen wild OOD!"
+    assert set(unseen_protos) == set(unseen_set), (
+        f"Unseen OOD protocol set mismatch: got {unseen_protos}, expected {sorted(unseen_set)}"
+    )
+
+    train_sf_counts: dict[str, int] = {sf: 0 for sf in CANONICAL_SUPERFAMILIES}
+    test_seen_sf_counts: dict[str, int] = {sf: 0 for sf in CANONICAL_SUPERFAMILIES}
+    for c in train_caps:
+        sf = map_mod_to_superfamily(str(c.get("modulation_family", c.get("protocol", ""))))
+        assert sf in train_sf_counts, f"Unexpected train super-family {sf!r} for capture {c['capture_id']}"
+        train_sf_counts[sf] += 1
+    for c in test_seen_caps:
+        sf = map_mod_to_superfamily(str(c.get("modulation_family", c.get("protocol", ""))))
+        test_seen_sf_counts[sf] = test_seen_sf_counts.get(sf, 0) + 1
+    assert min(train_sf_counts.values()) >= 20, (
+        f"Under-calibrated train super-family counts (<20): {train_sf_counts}"
+    )
 
     return {
         "train_captures": train_caps,
@@ -1748,8 +2410,43 @@ def build_capture_disjoint_wild_split(
             "num_test_unseen_ood_captures": len(test_unseen_caps),
             "num_seen_protocols": len(train_protos),
             "num_unseen_ood_protocols": len(unseen_protos),
+            "train_superfamily_counts": train_sf_counts,
+            "test_seen_superfamily_counts": test_seen_sf_counts,
         },
     }
+
+
+def _check_zero_v2_210p_sha256_overlap(
+    captures: Sequence[dict[str, Any]],
+    window_batches: Sequence[np.ndarray],
+) -> tuple[bool, int]:
+    """Verify zero SHA-256 overlap against `v2_native_artifacts/realrf_raw_iq_210p.npz` when present."""
+    v2_path = Path(__file__).resolve().parent.parent / "v2_native_artifacts" / "realrf_raw_iq_210p.npz"
+    if not v2_path.is_file():
+        return False, 0
+    v2_shas: set[str] = {hashlib.sha256(v2_path.read_bytes()).hexdigest()}
+    with np.load(v2_path, allow_pickle=False) as d2:
+        if "iq_pages" in d2:
+            pages = np.asarray(d2["iq_pages"], dtype=np.complex64)
+            for i in range(pages.shape[0]):
+                v2_shas.add(hashlib.sha256(np.ascontiguousarray(pages[i], dtype=np.complex64).tobytes()).hexdigest())
+    overlap = 0
+    for c in captures:
+        raw_sha = str(c.get("sha256", ""))
+        if raw_sha and raw_sha in v2_shas:
+            overlap += 1
+        iq_c = np.asarray(c["iq"], dtype=np.complex64).reshape(-1)
+        if iq_c.shape[0] >= 8192:
+            lead_sha = hashlib.sha256(np.ascontiguousarray(iq_c[:8192], dtype=np.complex64).tobytes()).hexdigest()
+            if lead_sha in v2_shas:
+                overlap += 1
+    for w in window_batches:
+        if w.shape[0] >= 8192:
+            w_sha = hashlib.sha256(np.ascontiguousarray(w[:8192], dtype=np.complex64).tobytes()).hexdigest()
+            if w_sha in v2_shas:
+                overlap += 1
+    assert overlap == 0, f"Detected {overlap} SHA-256 overlaps with v2_native_artifacts/realrf_raw_iq_210p.npz!"
+    return True, overlap
 
 
 def export_wild_split_bundle_npz(
@@ -1766,34 +2463,72 @@ def export_wild_split_bundle_npz(
     out_p = Path(out_npz_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
+    from .universal_em_invariants import UniversalEMInvariantExtractor
+    import torch
+
+    extractor = UniversalEMInvariantExtractor()
     arrays: dict[str, np.ndarray] = {}
     meta_records: dict[str, list[dict[str, Any]]] = {"train": [], "test_seen": [], "test_unseen_ood": []}
+    packed_windows_all: list[np.ndarray] = []
+    info_ok_cap_stats: dict[str, Any] = {
+        "train_info_ok_superfamily_counts": {sf: 0 for sf in CANONICAL_SUPERFAMILIES},
+        "test_seen_info_ok_superfamily_counts": {sf: 0 for sf in CANONICAL_SUPERFAMILIES},
+        "total_captures_with_info_ok": 0,
+        "total_captures": 0,
+        "new_v40_captures_checked": 0,
+        "new_v40_captures_info_ok_passed": 0,
+    }
 
     def _pack_group(key: str, caps: Sequence[dict[str, Any]], max_w: int) -> None:
         w_list: list[np.ndarray] = []
         for cap in caps:
+            cap_id = str(cap["capture_id"])
             wins = select_active_capture_windows(cap["iq"], window_len=window_len, max_windows=max_w)
-            for wi, w in enumerate(wins):
-                arr_c = np.asarray(w, dtype=np.complex64).reshape(-1)
-                n_real = int(arr_c.shape[0])
-                if n_real < window_len:
-                    arr_pad = np.pad(arr_c, (0, window_len - n_real)).astype(np.complex64, copy=False)
-                else:
-                    arr_pad = arr_c[:window_len]
-                idx = len(w_list)
-                w_list.append(arr_pad)
-                meta_records[key].append(
-                    {
-                        "row_idx": idx,
-                        "capture_id": str(cap["capture_id"]),
-                        "protocol": str(cap["protocol"]).upper(),
-                        "modulation_family": str(cap.get("modulation_family", "UNKNOWN")).upper(),
-                        "window_idx": wi,
-                        "valid_len": n_real,
-                        "sample_rate_hz": cap.get("sample_rate_hz"),
-                        "hardware": str(cap.get("hardware", "unknown")),
-                    }
+            ok_wins = 0
+            with torch.no_grad():
+                for wi, w in enumerate(wins):
+                    arr_c = np.asarray(w, dtype=np.complex64).reshape(-1)
+                    n_real = int(arr_c.shape[0])
+                    if n_real < window_len:
+                        arr_pad = np.pad(arr_c, (0, window_len - n_real)).astype(np.complex64, copy=False)
+                    else:
+                        arr_pad = arr_c[:window_len]
+                    telem = extractor.extract(arr_pad, k_max_roi=4)["telemetry"][0]
+                    gate = str(telem.get("info_gate", ""))
+                    if gate == "INFO_OK":
+                        ok_wins += 1
+                    idx = len(w_list)
+                    w_list.append(arr_pad)
+                    packed_windows_all.append(arr_pad)
+                    meta_records[key].append(
+                        {
+                            "row_idx": idx,
+                            "capture_id": cap_id,
+                            "protocol": str(cap["protocol"]).upper(),
+                            "modulation_family": str(cap.get("modulation_family", "UNKNOWN")).upper(),
+                            "window_idx": wi,
+                            "valid_len": n_real,
+                            "sample_rate_hz": cap.get("sample_rate_hz"),
+                            "hardware": str(cap.get("hardware", "unknown")),
+                            "info_gate": gate,
+                        }
+                    )
+            info_ok_cap_stats["total_captures"] += 1
+            if ok_wins >= 1:
+                info_ok_cap_stats["total_captures_with_info_ok"] += 1
+            if cap_id in _V40_EXPANSION_IDS:
+                info_ok_cap_stats["new_v40_captures_checked"] += 1
+                assert ok_wins >= 1, (
+                    f"Newly harvested capture {cap_id!r} failed INFO_OK active window check at window_len={window_len}!"
                 )
+                info_ok_cap_stats["new_v40_captures_info_ok_passed"] += 1
+            if ok_wins >= 1:
+                sf = map_mod_to_superfamily(str(cap.get("modulation_family", cap.get("protocol", ""))))
+                if key == "train" and sf in info_ok_cap_stats["train_info_ok_superfamily_counts"]:
+                    info_ok_cap_stats["train_info_ok_superfamily_counts"][sf] += 1
+                elif key == "test_seen" and sf in info_ok_cap_stats["test_seen_info_ok_superfamily_counts"]:
+                    info_ok_cap_stats["test_seen_info_ok_superfamily_counts"][sf] += 1
+
         if w_list:
             stacked = np.stack(w_list, axis=0)
             arrays[f"{key}_re"] = stacked.real.astype(np.float32, copy=False)
@@ -1806,6 +2541,15 @@ def export_wild_split_bundle_npz(
     _pack_group("test_seen", split["test_seen_captures"], eval_windows_per_cap)
     _pack_group("test_unseen_ood", split["test_unseen_ood_captures"], eval_windows_per_cap)
 
+    train_ok_sf = info_ok_cap_stats["train_info_ok_superfamily_counts"]
+    assert min(train_ok_sf.values()) >= 20, (
+        f"Every canonical super-family must have >=20 INFO_OK train captures at window_len={window_len}; got {train_ok_sf}"
+    )
+
+    all_split_caps = split["train_captures"] + split["test_seen_captures"] + split["test_unseen_ood_captures"]
+    v2_210p_checked, v2_210p_overlap = _check_zero_v2_210p_sha256_overlap(all_split_caps, packed_windows_all)
+    n_tot_caps = max(1, int(info_ok_cap_stats["total_captures"]))
+
     meta_payload = {
         "schema": "qwen35_em_wild_disjoint_bundle_v1",
         "window_len": int(window_len),
@@ -1813,6 +2557,10 @@ def export_wild_split_bundle_npz(
         "unseen_protocols": split["unseen_protocols"],
         "stats": {
             **split["stats"],
+            **info_ok_cap_stats,
+            "info_ok_capture_rate": round(info_ok_cap_stats["total_captures_with_info_ok"] / n_tot_caps, 4),
+            "v2_210p_checked": v2_210p_checked,
+            "v2_210p_sha256_overlap_count": v2_210p_overlap,
             "num_train_windows": len(meta_records["train"]),
             "num_test_seen_windows": len(meta_records["test_seen"]),
             "num_test_unseen_ood_windows": len(meta_records["test_unseen_ood"]),
@@ -1860,7 +2608,11 @@ def load_wild_split_bundle_npz(bundle_npz_path: str | Path) -> dict[str, Any]:
 
     assert train_ids.isdisjoint(seen_ids), "Capture leakage in loaded wild bundle (train vs test_seen)!"
     assert train_ids.isdisjoint(unseen_ids), "Capture leakage in loaded wild bundle (train vs test_unseen)!"
+    assert seen_ids.isdisjoint(unseen_ids), "Capture leakage in loaded wild bundle (test_seen vs test_unseen)!"
     assert train_protos.isdisjoint(unseen_protos), "Protocol leakage in loaded wild bundle (train vs test_unseen)!"
+    assert set(meta["unseen_protocols"]) == set(WILD_UNSEEN_OOD_PROTOCOLS), (
+        f"Unseen OOD protocol set mismatch in bundle: {meta['unseen_protocols']}"
+    )
 
     return {
         "train": train_wins,

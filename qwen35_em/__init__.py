@@ -193,6 +193,7 @@ from .native_kernel_v40 import (
     V40_SLOT_NAMES,
     V40_SLOT_SENTINELS,
     build_v40_conf_cert_feats,
+    build_v40_conformal_feature_vector,
     inject_v40_native_slot_kernel,
     v40_em_session_context,
 )
@@ -200,9 +201,20 @@ from .modeling_qwen3_5_em_native_v40 import (
     DEFAULT_V40_SYSTEM_PROMPT,
     Qwen3_5EMNativeV40Config,
     Qwen3_5EMNativeV40ForCausalLM,
+    classify_v40_prompt_mode,
     extract_v40_semantic_role_anchors,
     load_v30_warm_start_into_v40,
 )
+try:
+    from .dataset_builder_v40_native import (
+        V40_NATIVE_DOMAIN,
+        build_v40_c1_to_c4_eval_suites,
+        build_v40_eval_suites,
+        build_v40_native_dataset,
+    )
+    _HAS_V40_DATASET_BUILDER = True
+except ImportError:
+    _HAS_V40_DATASET_BUILDER = False
 
 __all__ = [
     "ComplexIQPatchEncoder",
@@ -353,8 +365,19 @@ __all__ = [
     "V40_SLOT_NAMES",
     "V40_SLOT_SENTINELS",
     "build_v40_conf_cert_feats",
+    "build_v40_conformal_feature_vector",
+    "classify_v40_prompt_mode",
     "extract_v40_semantic_role_anchors",
     "inject_v40_native_slot_kernel",
     "load_v30_warm_start_into_v40",
     "v40_em_session_context",
 ]
+if _HAS_V40_DATASET_BUILDER:
+    __all__.extend(
+        [
+            "V40_NATIVE_DOMAIN",
+            "build_v40_c1_to_c4_eval_suites",
+            "build_v40_eval_suites",
+            "build_v40_native_dataset",
+        ]
+    )

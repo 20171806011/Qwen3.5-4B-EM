@@ -149,13 +149,13 @@ def build_orthogonal_v40_anchors(
         `max_new_gram_err`: ||new @ new^T - I||_inf (verified < 1e-5)
         `legacy_rank`: numerical rank of legacy span
     """
-    A_old = legacy_anchors.detach().to(torch.float64)  # [M_old, D]
-    Z_new = new_trials.detach().to(torch.float64)      # [M_new, D]
+    A_old = legacy_anchors.detach().to(device="cpu", dtype=torch.float64)  # [M_old, D]
+    Z_new = new_trials.detach().to(device="cpu", dtype=torch.float64)      # [M_new, D]
     M_old, D = A_old.shape
     M_new = Z_new.shape[0]
     if M_new == 0:
         return {
-            "new_ortho_anchors": torch.empty((0, D), dtype=legacy_anchors.dtype),
+            "new_ortho_anchors": torch.empty((0, D), dtype=legacy_anchors.dtype, device=legacy_anchors.device),
             "max_cross_dot": 0.0,
             "max_new_gram_err": 0.0,
             "legacy_rank": 0,
@@ -280,22 +280,17 @@ class HierarchicalMondrianConformalCalibrator:
 
     def _standardize(self, X: np.ndarray) -> np.ndarray:
         assert self.mu_global_ is not None and self.sd_global_ is not None
-        return np.clip((np.asarray(X, dtype=np.float64) - self.mu_global_) / self.sd_global_, -6.0, 6.0)
+        return np.clip((np.asarray(X, dtype=np.float64) - self.mu_global_) / self.sd_global_, -25.0, 25.0)
 
     def _fit_shrinkage_prec(self, Z_group: np.ndarray, Z_pool: np.ndarray) -> np.ndarray:
-        D = Z_pool.shape[1]
-        cov_pool = np.cov(Z_pool, rowvar=False) if Z_pool.shape[0] > 1 else np.eye(D)
-        cov_pool = np.atleast_2d(cov_pool)
+        D = Z_group.shape[1]
+        cov_diag = np.diag(np.maximum(np.var(Z_group, axis=0), 0.10))
         if Z_group.shape[0] >= max(6, D // 4):
             cov_g = np.atleast_2d(np.cov(Z_group, rowvar=False))
-            # Shrink group covariance toward pooled covariance + identity diagonal
-            w_g = min(0.5, Z_group.shape[0] / float(Z_group.shape[0] + D))
-            cov = w_g * cov_g + (1.0 - w_g) * cov_pool
+            cov_reg = (1.0 - self.shrinkage_gamma) * cov_g + self.shrinkage_gamma * cov_diag
         else:
-            cov = cov_pool
-        diag_mean = float(np.trace(cov)) / float(D)
-        cov_reg = (1.0 - self.shrinkage_gamma) * cov + self.shrinkage_gamma * max(diag_mean, 1.0) * np.eye(D)
-        return np.linalg.inv(cov_reg + 1e-4 * np.eye(D))
+            cov_reg = cov_diag
+        return np.linalg.inv(cov_reg + 0.05 * np.eye(D))
 
     @staticmethod
     def _mahal_sq(z: np.ndarray, mu: np.ndarray, inv_cov: np.ndarray) -> float:
@@ -393,23 +388,40 @@ class HierarchicalMondrianConformalCalibrator:
                 self.leaf_cal_scores_[lf] = np.sort(np.asarray(leaf_scores.get(lf, []), dtype=np.float64))
         else:
             # Strict leave-one-capture-out (LOO) calibration scores per family & leaf
+            # Fold-exclude capture `i` when computing (mu_loo_g, sd_loo_g) and pooled/family precision!
+            loo_cache: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+            for i in design_idx:
+                others_global = [k for k in design_idx if k != i]
+                X_pool_loo = X_cap[others_global]
+                mu_loo_g = np.mean(X_pool_loo, axis=0)
+                sd_loo_g = np.maximum(np.std(X_pool_loo, axis=0), 1e-4)
+                Z_pool_loo = np.clip((X_pool_loo - mu_loo_g) / sd_loo_g, -25.0, 25.0)
+                inv_cov_loo_g = self._fit_shrinkage_prec(Z_pool_loo, Z_pool_loo)
+                loo_cache[i] = (mu_loo_g, sd_loo_g, Z_pool_loo, inv_cov_loo_g)
+
             for f, idxs in sorted(des_by_fam.items()):
                 sc = []
                 if len(idxs) >= 2:
                     for i in idxs:
+                        mu_loo_g, sd_loo_g, Z_pool_loo, _ = loo_cache[i]
                         others = [j for j in idxs if j != i]
-                        mu_loo = np.mean(Z_all[others], axis=0)
-                        inv_loo = self._fit_shrinkage_prec(Z_all[others], Z_all[[k for k in design_idx if k != i]])
-                        sc.append(self._mahal_sq(Z_all[i], mu_loo, inv_loo))
+                        Z_fam_loo = np.clip((X_cap[others] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
+                        z_i_loo = np.clip((X_cap[i] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
+                        mu_loo = np.mean(Z_fam_loo, axis=0)
+                        inv_loo = self._fit_shrinkage_prec(Z_fam_loo, Z_pool_loo)
+                        sc.append(self._mahal_sq(z_i_loo, mu_loo, inv_loo))
                 self.family_cal_scores_[f] = np.sort(np.asarray(sc, dtype=np.float64))
 
             for lf, idxs in sorted(des_by_leaf.items()):
                 sc = []
                 if len(idxs) >= 2:
                     for i in idxs:
+                        mu_loo_g, sd_loo_g, _, inv_cov_loo_g = loo_cache[i]
                         others = [j for j in idxs if j != i]
-                        mu_loo = np.mean(Z_all[others], axis=0)
-                        sc.append(self._mahal_sq(Z_all[i], mu_loo, self.inv_cov_global_))
+                        Z_lf_loo = np.clip((X_cap[others] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
+                        z_i_loo = np.clip((X_cap[i] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
+                        mu_loo = np.mean(Z_lf_loo, axis=0)
+                        sc.append(self._mahal_sq(z_i_loo, mu_loo, inv_cov_loo_g))
                 self.leaf_cal_scores_[lf] = np.sort(np.asarray(sc, dtype=np.float64))
 
         return {

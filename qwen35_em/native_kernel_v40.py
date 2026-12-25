@@ -194,6 +194,26 @@ def _collect_legacy_29_role_matrix(v30_tok: TypedUniversalSlotTokenizer) -> torc
     )
 
 
+def build_v40_conformal_feature_vector(
+    hw_tf_feats: torch.Tensor,
+    caf_feats: torch.Tensor,
+    cum_feats: torch.Tensor,
+    inst_feats: torch.Tensor,
+    stream_gdn_feats: torch.Tensor,
+    deconf_coh_feats: torch.Tensor,
+    quant_w_cum4: torch.Tensor,
+) -> torch.Tensor:
+    """Build the 116-d quantization-gated v4.0 conformal vector (`64 v3.0 + 24 C1 + 28 C2`)."""
+    w4 = quant_w_cum4.to(device=cum_feats.device, dtype=cum_feats.dtype)
+    if w4.ndim < cum_feats.ndim:
+        w4 = w4.unsqueeze(-1)
+    cum_gated = cum_feats * w4
+    return torch.cat(
+        (hw_tf_feats, caf_feats, cum_gated, inst_feats, stream_gdn_feats, deconf_coh_feats),
+        dim=-1,
+    )
+
+
 def build_v40_conf_cert_feats(
     *,
     conformal_decisions: list[HierarchicalConformalDecision | None],
@@ -298,7 +318,7 @@ class TypedV40SlotTokenizer(nn.Module):
         if semantic_role_anchors is not None:
             for idx, name in enumerate(V40_EXTRA_SLOT_NAMES):
                 if name in semantic_role_anchors:
-                    anc = semantic_role_anchors[name].detach().to(torch.float32).reshape(-1)
+                    anc = semantic_role_anchors[name].detach().to(device="cpu", dtype=torch.float32).reshape(-1)
                     if anc.numel() == hidden_size:
                         trials[idx] = anc / anc.norm().clamp_min(1e-6)
         self.v40_role_embeddings = nn.Parameter(torch.zeros((len(V40_EXTRA_SLOT_NAMES), hidden_size), dtype=torch.float32))
@@ -442,8 +462,8 @@ class UnifiedL0V40SlotAdapter(nn.Module):
         grid_nu = torch.linspace(-0.46, 0.46, self.num_v_heads, dtype=torch.float32, device=dev)
         self.omega_raw = nn.Parameter(torch.atanh((grid_nu / 0.49).clamp(-0.99, 0.99)))
 
-        self.vernier_op = DifferentiableCrossGapVernierOp(n_coarse_bins=256)
-        self.gram4_op = Differentiable4SlotHermitianGramOp()
+        self.vernier_op = DifferentiableCrossGapVernierOp(n_coarse_bins=256).to(dev)
+        self.gram4_op = Differentiable4SlotHermitianGramOp().to(dev)
         self.hw_lift_op = GeneralizedHWComplexLiftOp(win_len=32, n_windows=2, n_freqs=32).to(dev)
 
         # 2. Frozen v3.0 Universal EM Extractor & Known-8 Shrinkage Mahalanobis Reference
@@ -511,6 +531,8 @@ class UnifiedL0V40SlotAdapter(nn.Module):
         dev = self.env_to_g.weight.device
         with torch.autocast(device_type=dev.type, enabled=False):
             iq_full = raw_iq.to(device=dev)
+            if not torch.is_complex(iq_full) and iq_full.dtype in (torch.bfloat16, torch.float16):
+                iq_full = iq_full.float()
             if iq_full.ndim == 1:
                 iq_full = iq_full.unsqueeze(0)
             iq_v22 = self._slice_or_pad(iq_full, self.v22_page_samples)
@@ -694,10 +716,15 @@ class UnifiedL0V40SlotAdapter(nn.Module):
                 # C4 capture-level hierarchical Mondrian conformal readout (if calibrator attached)
                 conformal_decisions: list[HierarchicalConformalDecision | None] = []
                 if self.conformal_calibrator is not None:
-                    # Concatenate the 116-d conjugation-even-ready v4.0 physical representation (64 v3.0 + 24 C1 + 28 C2)
-                    x116_np = torch.cat(
-                        (hw_tf_feats, caf_feats, cum_feats, inst_feats, stream_gdn_feats, deconf_coh_feats),
-                        dim=-1,
+                    # Concatenate the 116-d quantization-gated conjugation-even-ready v4.0 physical representation
+                    x116_np = build_v40_conformal_feature_vector(
+                        hw_tf_feats=hw_tf_feats,
+                        caf_feats=caf_feats,
+                        cum_feats=cum_feats,
+                        inst_feats=inst_feats,
+                        stream_gdn_feats=stream_gdn_feats,
+                        deconf_coh_feats=deconf_coh_feats,
+                        quant_w_cum4=quant_w_cum4,
                     ).detach().cpu().numpy()
                     for b in range(bsz):
                         conformal_decisions.append(self.conformal_calibrator.predict_capture(x116_np[b]))
@@ -926,6 +953,7 @@ __all__ = [
     "V40_SLOT_NAMES",
     "V40_SLOT_SENTINELS",
     "build_v40_conf_cert_feats",
+    "build_v40_conformal_feature_vector",
     "get_v40_session",
     "inject_v40_native_slot_kernel",
     "v40_em_session_context",
