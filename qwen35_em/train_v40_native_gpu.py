@@ -672,6 +672,8 @@ def main() -> int:
     ap.add_argument("--wild-bundle-npz", default="")
     ap.add_argument("--wild-cache-dir", default="")
     ap.add_argument("--out-dir", default="./v40_native_out")
+    ap.add_argument("--eval-only-dir", default="")
+    ap.add_argument("--prior-train-meta-json", default="")
     ap.add_argument("--smoke-cpu", action="store_true")
     args = ap.parse_args()
 
@@ -696,45 +698,8 @@ def main() -> int:
     print("[Gate 1] Snapshotting native Qwen3.5-4B pure-text reference logits...", flush=True)
     gate1_refs = snapshot_gate1_reference(base_model, tokenizer, device)
 
-    cfg = Qwen3_5EMNativeV40Config(
-        base_model_name_or_path=args.base_model,
-        base_model_revision=args.base_revision,
-        em_page_samples=8192,
-        em_universal_max_samples=16384,
-        em_stream_max_samples=131072,
-        em_stiefel_mode="frozen",
-        em_lora_layers=(3, 7, 11, 15, 19, 23, 27, 31),
-        em_attn_lora_rank=16,
-        em_attn_lora_alpha=16.0,
-        em_mlp_lora_rank=8,
-        em_mlp_lora_alpha=8.0,
-        em_k_max_roi=4,
-        em_hard_abstain_guard=True,
-    )
-    model = Qwen3_5EMNativeV40ForCausalLM(cfg, base_model=base_model, tokenizer_for_anchors=tokenizer)
-    warm_info: dict[str, Any] | None = None
-    if args.init_v30_dir:
-        warm_info = load_v30_warm_start_into_v40(model, args.init_v30_dir)
-        print(f"[WARM-START] Loaded v3.0 GA weights from {args.init_v30_dir}: {warm_info}", flush=True)
-
-    l0_ad = model.get_l0_adapter()
-    stiefel_err_pre = l0_ad.stiefel_pair.composite_gram_error()
-    ortho_pre = l0_ad.slot_tokenizer.reorthogonalize_v40_roles_against_legacy_()
-    print(
-        f"[V4.0-33Slot] Injected: l0_trainable={model.native_kernel_info['l0_trainable_params']:,}, "
-        f"lora={model.lora_info['added_trainable_params']:,}, stiefel_err_pre={stiefel_err_pre:.2e}, "
-        f"ortho_cross={ortho_pre['max_cross_dot']:.2e}",
-        flush=True,
-    )
-
-    g1_pre = verify_gate1_byte_equal_v40(model, tokenizer, gate1_refs, device)
-    assert g1_pre["byte_equal"], f"Pre-train Gate 1 failed: {g1_pre}"
-    print(f"[Gate 1 PRE] byte_equal={g1_pre['byte_equal']} max_abs_diff={g1_pre['max_abs_diff']}", flush=True)
-
     wild_bundle: dict[str, Any] | None = None
     wild_train_pool: list[dict[str, Any]] | None = None
-    conformal_cal: HierarchicalMondrianConformalCalibrator | None = None
-    conformal_fit_info: dict[str, Any] | None = None
     if args.wild_bundle_npz and Path(args.wild_bundle_npz).is_file():
         wild_bundle = load_wild_split_bundle_npz(args.wild_bundle_npz)
         wild_train_pool = wild_bundle["train"]
@@ -743,147 +708,231 @@ def main() -> int:
             f"(seen={len(wild_bundle['seen_protocols'])}, unseen_ood={len(wild_bundle['unseen_protocols'])})",
             flush=True,
         )
-        conformal_cal, conformal_fit_info = fit_v40_conformal_calibrator_from_wild_pool(
-            l0_ad,
-            wild_train_pool,
-            alpha_family=0.05,
-            alpha_leaf=0.05,
-            shrinkage_gamma=0.35,
-        )
-        model.attach_conformal_calibrator(conformal_cal)
-        print(f"[C4 PRE-FIT] Calibrator fitted on wild_train_pool ONLY: {conformal_fit_info}", flush=True)
 
-    print(
-        f"[V4.0-33Slot] Building {args.steps * args.batch_size} multi-task pages "
-        f"(zero_gate2_sdr=True, wild_train={len(wild_train_pool) if wild_train_pool else 0})...",
-        flush=True,
-    )
-    train_samples = build_v40_balanced_stream(
-        steps=args.steps,
-        batch_size=args.batch_size,
-        seed=args.seed,
-        wild_train_pool=wild_train_pool,
-        conformal_calibrator=conformal_cal,
-    )
-
-    p_virt = [model.virtual_slot_placeholders]
-    v40_head_names = (
-        "slot_tokenizer.enc_stream_gdn.",
-        "slot_tokenizer.enc_deconf_coh.",
-        "slot_tokenizer.enc_sep_cert.",
-        "slot_tokenizer.enc_conf_cert.",
-        "slot_tokenizer.v40_role_embeddings",
-        "slot_tokenizer.z_null_v40",
-    )
-    p_v40_heads = [
-        p
-        for n, p in l0_ad.named_parameters()
-        if p.requires_grad and n.startswith(v40_head_names)
-    ]
-    p_v30_tok = [
-        p
-        for n, p in l0_ad.named_parameters()
-        if p.requires_grad and n.startswith("slot_tokenizer.v30_tokenizer.")
-    ]
-    p_l0_ctrl = [
-        p
-        for n, p in l0_ad.named_parameters()
-        if p.requires_grad and not n.startswith("slot_tokenizer.")
-    ]
-    p_lora = [
-        p
-        for _, m in model.qwen_model.named_modules()
-        if isinstance(m, PrefixLatchedConditionalLoRALinear)
-        for p in m.parameters()
-        if p.requires_grad
-    ]
-
-    all_p = p_virt + p_v40_heads + p_v30_tok + p_l0_ctrl + p_lora
-    expected_trainable = [p for p in model.parameters() if p.requires_grad]
-    assert len(all_p) == len(expected_trainable), (
-        f"Trainable param partition mismatch: grouped={len(all_p)} vs total={len(expected_trainable)}"
-    )
-
-    opt = torch.optim.AdamW(
-        [
-            {"params": p_virt, "lr": 4e-4, "weight_decay": 0.0},
-            {"params": p_v40_heads, "lr": 1.8e-3, "weight_decay": 0.01},
-            {"params": p_v30_tok, "lr": 6e-4, "weight_decay": 0.01},
-            {"params": p_l0_ctrl, "lr": 4e-4, "weight_decay": 0.01},
-            {"params": p_lora, "lr": 2.5e-4, "weight_decay": 0.01},
-        ]
-    )
-    warmup_steps = min(20, max(1, args.steps // 20))
-
-    def _lr_lambda(st: int) -> float:
-        if st < warmup_steps:
-            return float(st + 1) / float(warmup_steps)
-        prog = float(st - warmup_steps) / float(max(1, args.steps - warmup_steps))
-        return 0.02 + 0.98 * 0.5 * (1.0 + math.cos(math.pi * prog))
-
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda=_lr_lambda)
-
-    t_train0 = time.monotonic()
-    loss_hist: list[dict[str, Any]] = []
+    opt = sched = all_p = p_virt = p_v40_heads = p_v30_tok = p_l0_ctrl = p_lora = ema_state = None
     ema_start = max(1, int(round(0.85 * int(args.steps))))
     ema_beta = 0.92
-    ema_state: list[torch.Tensor] | None = None
+    train_wall = 0.0
+    loss_hist: list[dict[str, Any]] = []
+    warm_info: dict[str, Any] | None = None
+    conformal_fit_info: dict[str, Any] | None = None
+    stiefel_err_pre = 0.0
+    ortho_pre: dict[str, Any] = {}
+    exp_info: dict[str, Any] = {}
 
-    for step in range(1, int(args.steps) + 1):
-        model.train()
-        opt.zero_grad(set_to_none=True)
-        batch = train_samples[(step - 1) * args.batch_size : step * args.batch_size]
-        lm_sum = 0.0
-        for s in batch:
-            lm_sum += _train_sample_backward_v40(
-                model, tokenizer, s, eos_id=eos_id, device=device, loss_scale=1.0 / float(args.batch_size)
+    if args.eval_only_dir:
+        eval_dir = Path(args.eval_only_dir)
+        print(f"[EVAL-ONLY] Loading trained v4.0 checkpoint from {eval_dir} (verify_sha256=True)...", flush=True)
+        model = Qwen3_5EMNativeV40ForCausalLM.from_em_pretrained(
+            eval_dir,
+            base_model=base_model,
+            verify_sha256=True,
+            torch_dtype=model_dtype,
+        ).to(device)
+        model.eval()
+        l0_ad = model.get_l0_adapter()
+        conformal_cal = l0_ad.conformal_calibrator
+        stiefel_err_post = l0_ad.stiefel_pair.composite_gram_error()
+        assert stiefel_err_post < 1e-6, f"Loaded Stiefel error violated: {stiefel_err_post:.3e}"
+        stiefel_err_pre = stiefel_err_post
+        export_dir = eval_dir
+        exp_info = {
+            "save_dir": str(eval_dir),
+            "weights_file": str(model.config.em_native_weights_filename),
+            "sha256": str(model.config.em_native_weights_sha256),
+            "conformal_file": str(model.config.em_conformal_calibrator_filename),
+            "conformal_sha256": str(model.config.em_conformal_calibrator_sha256),
+        }
+        if args.prior_train_meta_json and Path(args.prior_train_meta_json).is_file():
+            prior = json.loads(Path(args.prior_train_meta_json).read_text(encoding="utf-8"))
+            train_wall = float(prior.get("train_wall_seconds", train_wall))
+            loss_hist = list(prior.get("loss_history", loss_hist))
+            warm_info = prior.get("warm_start", warm_info)
+            conformal_fit_info = prior.get("conformal_prefit_info", conformal_fit_info)
+            stiefel_err_pre = float(prior.get("stiefel_composite_gram_err_pre", stiefel_err_pre))
+            ortho_pre = dict(prior.get("v40_ortho_pre", ortho_pre))
+            ema_start = int(prior.get("tail_ema_start", ema_start))
+            ema_beta = float(prior.get("tail_ema_beta", ema_beta))
+            if prior.get("export_info"):
+                exp_info.update(prior["export_info"])
+        print(
+            f"[EVAL-ONLY] Loaded checkpoint OK: stiefel_err={stiefel_err_post:.2e}, "
+            f"conformal_attached={conformal_cal is not None}, train_wall={train_wall}s",
+            flush=True,
+        )
+    else:
+        cfg = Qwen3_5EMNativeV40Config(
+            base_model_name_or_path=args.base_model,
+            base_model_revision=args.base_revision,
+            em_page_samples=8192,
+            em_universal_max_samples=16384,
+            em_stream_max_samples=131072,
+            em_stiefel_mode="frozen",
+            em_lora_layers=(3, 7, 11, 15, 19, 23, 27, 31),
+            em_attn_lora_rank=16,
+            em_attn_lora_alpha=16.0,
+            em_mlp_lora_rank=8,
+            em_mlp_lora_alpha=8.0,
+            em_k_max_roi=4,
+            em_hard_abstain_guard=True,
+        )
+        model = Qwen3_5EMNativeV40ForCausalLM(cfg, base_model=base_model, tokenizer_for_anchors=tokenizer)
+        if args.init_v30_dir:
+            warm_info = load_v30_warm_start_into_v40(model, args.init_v30_dir)
+            print(f"[WARM-START] Loaded v3.0 GA weights from {args.init_v30_dir}: {warm_info}", flush=True)
+
+        l0_ad = model.get_l0_adapter()
+        stiefel_err_pre = l0_ad.stiefel_pair.composite_gram_error()
+        ortho_pre = l0_ad.slot_tokenizer.reorthogonalize_v40_roles_against_legacy_()
+        print(
+            f"[V4.0-33Slot] Injected: l0_trainable={model.native_kernel_info['l0_trainable_params']:,}, "
+            f"lora={model.lora_info['added_trainable_params']:,}, stiefel_err_pre={stiefel_err_pre:.2e}, "
+            f"ortho_cross={ortho_pre['max_cross_dot']:.2e}",
+            flush=True,
+        )
+
+        g1_pre = verify_gate1_byte_equal_v40(model, tokenizer, gate1_refs, device)
+        assert g1_pre["byte_equal"], f"Pre-train Gate 1 failed: {g1_pre}"
+        print(f"[Gate 1 PRE] byte_equal={g1_pre['byte_equal']} max_abs_diff={g1_pre['max_abs_diff']}", flush=True)
+
+        conformal_cal = None
+        if wild_train_pool is not None:
+            conformal_cal, conformal_fit_info = fit_v40_conformal_calibrator_from_wild_pool(
+                l0_ad,
+                wild_train_pool,
+                alpha_family=0.05,
+                alpha_leaf=0.05,
+                shrinkage_gamma=0.35,
             )
-        gn = float(torch.nn.utils.clip_grad_norm_(all_p, 1.0).item())
-        opt.step()
-        sched.step()
+            model.attach_conformal_calibrator(conformal_cal)
+            print(f"[C4 PRE-FIT] Calibrator fitted on wild_train_pool ONLY: {conformal_fit_info}", flush=True)
 
-        if step >= ema_start:
+        print(
+            f"[V4.0-33Slot] Building {args.steps * args.batch_size} multi-task pages "
+            f"(zero_gate2_sdr=True, wild_train={len(wild_train_pool) if wild_train_pool else 0})...",
+            flush=True,
+        )
+        train_samples = build_v40_balanced_stream(
+            steps=args.steps,
+            batch_size=args.batch_size,
+            seed=args.seed,
+            wild_train_pool=wild_train_pool,
+            conformal_calibrator=conformal_cal,
+        )
+
+        p_virt = [model.virtual_slot_placeholders]
+        v40_head_names = (
+            "slot_tokenizer.enc_stream_gdn.",
+            "slot_tokenizer.enc_deconf_coh.",
+            "slot_tokenizer.enc_sep_cert.",
+            "slot_tokenizer.enc_conf_cert.",
+            "slot_tokenizer.v40_role_embeddings",
+            "slot_tokenizer.z_null_v40",
+        )
+        p_v40_heads = [
+            p
+            for n, p in l0_ad.named_parameters()
+            if p.requires_grad and n.startswith(v40_head_names)
+        ]
+        p_v30_tok = [
+            p
+            for n, p in l0_ad.named_parameters()
+            if p.requires_grad and n.startswith("slot_tokenizer.v30_tokenizer.")
+        ]
+        p_l0_ctrl = [
+            p
+            for n, p in l0_ad.named_parameters()
+            if p.requires_grad and not n.startswith("slot_tokenizer.")
+        ]
+        p_lora = [
+            p
+            for _, m in model.qwen_model.named_modules()
+            if isinstance(m, PrefixLatchedConditionalLoRALinear)
+            for p in m.parameters()
+            if p.requires_grad
+        ]
+
+        all_p = p_virt + p_v40_heads + p_v30_tok + p_l0_ctrl + p_lora
+        expected_trainable = [p for p in model.parameters() if p.requires_grad]
+        assert len(all_p) == len(expected_trainable), (
+            f"Trainable param partition mismatch: grouped={len(all_p)} vs total={len(expected_trainable)}"
+        )
+
+        opt = torch.optim.AdamW(
+            [
+                {"params": p_virt, "lr": 4e-4, "weight_decay": 0.0},
+                {"params": p_v40_heads, "lr": 1.8e-3, "weight_decay": 0.01},
+                {"params": p_v30_tok, "lr": 6e-4, "weight_decay": 0.01},
+                {"params": p_l0_ctrl, "lr": 4e-4, "weight_decay": 0.01},
+                {"params": p_lora, "lr": 2.5e-4, "weight_decay": 0.01},
+            ]
+        )
+        warmup_steps = min(20, max(1, args.steps // 20))
+
+        def _lr_lambda(st: int) -> float:
+            if st < warmup_steps:
+                return float(st + 1) / float(warmup_steps)
+            prog = float(st - warmup_steps) / float(max(1, args.steps - warmup_steps))
+            return 0.02 + 0.98 * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda=_lr_lambda)
+
+        t_train0 = time.monotonic()
+        for step in range(1, int(args.steps) + 1):
+            model.train()
+            opt.zero_grad(set_to_none=True)
+            batch = train_samples[(step - 1) * args.batch_size : step * args.batch_size]
+            lm_sum = 0.0
+            for s in batch:
+                lm_sum += _train_sample_backward_v40(
+                    model, tokenizer, s, eos_id=eos_id, device=device, loss_scale=1.0 / float(args.batch_size)
+                )
+            gn = float(torch.nn.utils.clip_grad_norm_(all_p, 1.0).item())
+            opt.step()
+            sched.step()
+
+            if step >= ema_start:
+                with torch.no_grad():
+                    if ema_state is None:
+                        ema_state = [p.detach().clone() for p in all_p]
+                    else:
+                        for ep, p in zip(ema_state, all_p):
+                            ep.mul_(ema_beta).add_(p.detach(), alpha=1.0 - ema_beta)
+
+            lm_avg = lm_sum / float(args.batch_size)
+            if step == 1 or step % 40 == 0 or step == int(args.steps):
+                vram_gb = float(torch.cuda.max_memory_allocated() / (1024 ** 3)) if device.type == "cuda" else 0.0
+                rec = {
+                    "step": step,
+                    "lm_loss": round(lm_avg, 4),
+                    "gn": round(gn, 3),
+                    "wall_s": round(time.monotonic() - t_train0, 1),
+                    "vram_gb": round(vram_gb, 2),
+                }
+                loss_hist.append(rec)
+                print(
+                    f"[TRAIN-v4.0] step={step:03d}/{args.steps} lm={lm_avg:.4f} gn={gn:.3f} vram={vram_gb:.2f}GB t={rec['wall_s']}s",
+                    flush=True,
+                )
+
+        if ema_state is not None:
             with torch.no_grad():
-                if ema_state is None:
-                    ema_state = [p.detach().clone() for p in all_p]
-                else:
-                    for ep, p in zip(ema_state, all_p):
-                        ep.mul_(ema_beta).add_(p.detach(), alpha=1.0 - ema_beta)
+                for ep, p in zip(ema_state, all_p):
+                    p.copy_(ep)
+            print(f"[EMA] Applied tail-15% EMA smoothing (start_step={ema_start}, beta={ema_beta}).", flush=True)
 
-        lm_avg = lm_sum / float(args.batch_size)
-        if step == 1 or step % 40 == 0 or step == int(args.steps):
-            vram_gb = float(torch.cuda.max_memory_allocated() / (1024 ** 3)) if device.type == "cuda" else 0.0
-            rec = {
-                "step": step,
-                "lm_loss": round(lm_avg, 4),
-                "gn": round(gn, 3),
-                "wall_s": round(time.monotonic() - t_train0, 1),
-                "vram_gb": round(vram_gb, 2),
-            }
-            loss_hist.append(rec)
-            print(
-                f"[TRAIN-v4.0] step={step:03d}/{args.steps} lm={lm_avg:.4f} gn={gn:.3f} vram={vram_gb:.2f}GB t={rec['wall_s']}s",
-                flush=True,
-            )
+        train_wall = round(time.monotonic() - t_train0, 2)
+        stiefel_err_post = l0_ad.stiefel_pair.composite_gram_error()
+        assert stiefel_err_post < 1e-6, f"Post-train Stiefel error violated: {stiefel_err_post:.3e}"
 
-    if ema_state is not None:
-        with torch.no_grad():
-            for ep, p in zip(ema_state, all_p):
-                p.copy_(ep)
-        print(f"[EMA] Applied tail-15% EMA smoothing (start_step={ema_start}, beta={ema_beta}).", flush=True)
-
-    train_wall = round(time.monotonic() - t_train0, 2)
-    stiefel_err_post = l0_ad.stiefel_pair.composite_gram_error()
-    assert stiefel_err_post < 1e-6, f"Post-train Stiefel error violated: {stiefel_err_post:.3e}"
-
-    export_dir = out_dir / "release_export"
-    exp_info = model.save_em_native(export_dir)
-    print(
-        f"[EXPORT] Saved {exp_info['weights_file']} ({exp_info['total_params']:,} params, "
-        f"sha256={exp_info['sha256'][:16]}..., conf_file={exp_info['conformal_file']}, "
-        f"stiefel_err_post={stiefel_err_post:.2e})",
-        flush=True,
-    )
+        export_dir = out_dir / "release_export"
+        exp_info = model.save_em_native(export_dir)
+        print(
+            f"[EXPORT] Saved {exp_info['weights_file']} ({exp_info['total_params']:,} params, "
+            f"sha256={exp_info['sha256'][:16]}..., conf_file={exp_info['conformal_file']}, "
+            f"stiefel_err_post={stiefel_err_post:.2e})",
+            flush=True,
+        )
 
     g1_post = verify_gate1_byte_equal_v40(model, tokenizer, gate1_refs, device)
     print(f"[Gate 1 POST] byte_equal={g1_post['byte_equal']} max_abs_diff={g1_post['max_abs_diff']}", flush=True)

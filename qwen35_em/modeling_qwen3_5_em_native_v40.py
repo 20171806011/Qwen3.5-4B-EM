@@ -405,6 +405,24 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         logits_sl = out.logits[0, prompt_len - 1 : prompt_len - 1 + len(tgt_ids), :].to(torch.float32)
         return logits_sl, telem
 
+    @staticmethod
+    def _format_hard_abstain_response(
+        question: str,
+        telemetry: dict[str, Any] | str,
+        prompt_mode: Literal["v22", "v30", "v40_overlap", "generic"] | None = None,
+    ) -> str:
+        mode = prompt_mode or classify_v40_prompt_mode(question)
+        if mode == "v40_overlap":
+            if "json" in question.lower():
+                return json.dumps(
+                    {"sep_status": "SINGLE_OR_MISMATCH", "identifiable": False, "abstain": True},
+                    separators=(",", ":"),
+                )
+            return "SEP_STATUS=SINGLE_OR_MISMATCH|IDENTIFIABLE=false"
+        return Qwen3_5EMNativeV30ForCausalLM._format_hard_abstain_response(
+            question, telemetry, prompt_mode=mode
+        )
+
     @torch.no_grad()
     def analyze_iq(
         self,
@@ -452,16 +470,7 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
             should_guard = (str(telem.get("info_gate", "")) == "ABSTAIN_NULL") or (v22_hard and univ_hard)
 
         if guard_on and should_guard:
-            if prompt_mode == "v40_overlap":
-                if "json" in question.lower():
-                    ans = json.dumps(
-                        {"sep_status": "SINGLE_OR_MISMATCH", "identifiable": False, "abstain": True},
-                        separators=(",", ":"),
-                    )
-                else:
-                    ans = "SEP_STATUS=SINGLE_OR_MISMATCH|IDENTIFIABLE=false"
-            else:
-                ans = Qwen3_5EMNativeV30ForCausalLM._format_hard_abstain_response(question, telem, prompt_mode)
+            ans = self._format_hard_abstain_response(question, telem, prompt_mode)
             return {
                 "answer": ans,
                 "abstained": True,
