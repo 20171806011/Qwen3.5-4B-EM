@@ -106,14 +106,20 @@ def _make_one_v40_stream_long_sample(
     n_samples: int | None = None,
     protocol: str | None = None,
     scenario: Literal["late_low", "late_mid", "early_low", "early_mid", "high_cont"] | None = None,
+    allow_all_high_cont: bool = False,
+    long_only: bool = False,
 ) -> NativeEMSample:
-    n_tot = int(n_samples or rng.choice([32768, 49152, 65536]))
+    n_tot = int(n_samples or rng.choice([49152, 65536] if long_only else [32768, 49152, 65536]))
     scen_cycle = ("late_low", "early_low", "late_mid", "early_mid", "high_cont")
     scen = scenario or scen_cycle[idx % len(scen_cycle)]
 
-    # For high_cont we pick continuous-duty protocols so macro_active_duty >= 0.72 cleanly
+    # For high_cont we pick continuous-duty protocols by default (or all CONTROLLED_PROTOCOLS if allow_all_high_cont)
     if scen == "high_cont" and protocol is None:
-        cont_protos = [p for p in CONTROLLED_PROTOCOLS if p != "OOK_ADSB"]
+        cont_protos = (
+            list(CONTROLLED_PROTOCOLS)
+            if allow_all_high_cont
+            else [p for p in CONTROLLED_PROTOCOLS if p != "OOK_ADSB"]
+        )
         proto = str(cont_protos[idx % len(cont_protos)])
     else:
         proto = str(protocol or CONTROLLED_PROTOCOLS[idx % len(CONTROLLED_PROTOCOLS)])
@@ -717,7 +723,19 @@ def build_v40_native_dataset(
             samples.append(_make_one_v30_proto_sample(rng, pr_i))
             pr_i += 1
         elif fam == "v30_wild_rf":
-            samples.append(_make_one_v30_wild_rf_sample(rng, wr_i, wild_by_proto, seen_wild_protos))
+            s_wr = _make_one_v30_wild_rf_sample(rng, wr_i, wild_by_proto, seen_wild_protos)
+            if s_wr.task == "wild_ood_in" and (wr_i // 5) % 2 == 0 and len(seen_wild_protos) >= 2:
+                cand_all = list(seen_wild_protos)
+                rng.shuffle(cand_all)
+                cand_str = ", ".join(cand_all)
+                s_wr.question = (
+                    f"Candidate protocols: {cand_str}. "
+                    "Classify the real-world RF protocol from raw IQ, or output UNKNOWN_OOD if the signal is structured (INFO_OK) "
+                    "yet matches none of the candidates, or ABSTAIN if uninformative noise/null.\n"
+                    "Format: PROTOCOL=<candidate|UNKNOWN_OOD|ABSTAIN>|IS_OOD=<true|false>"
+                )
+                s_wr.meta["candidates"] = cand_all
+            samples.append(s_wr)
             wr_i += 1
         elif fam == "v30_multi_roi":
             samples.append(_make_one_v30_multi_roi_sample(rng, mr_i))
@@ -736,6 +754,186 @@ def build_v40_native_dataset(
             c2_i += 1
         elif fam == "v40_overlap_cert":
             samples.append(_make_one_v40_overlap_sample(rng, c3_i))
+            c3_i += 1
+        else:  # v40_conformal_hier
+            samples.append(
+                _make_one_v40_conformal_sample(
+                    rng,
+                    c4_i,
+                    wild_pool_records=wild_info_ok_flat if wild_info_ok_flat else None,
+                    conformal_calibrator=conformal_calibrator,
+                )
+            )
+            c4_i += 1
+    return samples
+
+
+def build_v40_consolidation_dataset(
+    n_samples: int = 1920,
+    seed: int = 40003,
+    *,
+    wild_train_pool: Sequence[dict[str, Any]] | None = None,
+    conformal_calibrator: HierarchicalMondrianConformalCalibrator | None = None,
+) -> list[NativeEMSample]:
+    """Build Stage-C targeted consolidation dataset (`6 v2.2 + 14 v3.0 + 12 v4.0` per 32-sample cycle).
+
+    Zero leakage invariants:
+      - ZERO Gate-2 real hardware SDR pages (`realrf_raw_iq_210p`).
+      - ZERO unseen synthetic OOD protocols (`QAM64`, `MSK`, `FHSS_HOP`).
+      - ZERO unseen wild OOD protocols (`WILD_UNSEEN_OOD_PROTOCOLS`).
+      - ZERO ASCII tables in prompts.
+    """
+    rng = _rng(V40_NATIVE_DOMAIN, f"consol|s{seed}")
+    s4_cycle = ("SIGN", "AXIS", "PHASE", "SEL", "SIGN", "AXIS", "PHASE", "SEL", "JUMP")
+    cfo_subs = ("TASK_A", "TASK_B_SIGN", "TASK_B_QUAD", "TASK_C")
+    ab_kinds = ("uncorr", "power68", "null")
+
+    open_needed = max(16, (n_samples * 2) // 32 + 16)
+    open_chunks = (open_needed + 63) // 64
+    open_pool: list[NativeEMSample] = []
+    for ch in range(open_chunks):
+        open_pool.extend(build_v2_native_dataset(split="val_open64", n_samples=64, seed=seed + 7000 + ch))
+
+    wild_by_proto: dict[str, list[dict[str, Any]]] = {}
+    seen_wild_protos: list[str] = []
+    wild_info_ok_flat: list[dict[str, Any]] = []
+    if wild_train_pool:
+        for rec in wild_train_pool:
+            p_u = str(rec.get("protocol", "")).upper()
+            if p_u in WILD_UNSEEN_OOD_PROTOCOLS or p_u in UNSEEN_OOD_PROTOCOLS:
+                raise ValueError(f"Leakage detected: {p_u} in wild_train_pool!")
+        wild_by_proto = _precompute_wild_pool_metadata(wild_train_pool)
+        seen_wild_protos = sorted(wild_by_proto.keys())
+        for plist in wild_by_proto.values():
+            wild_info_ok_flat.extend(plist)
+
+    # Balanced 32-sample Stage-C consolidation schedule:
+    #   6  v2.2 (18.75%): 2 slot4 + 2 cfo_gap + 1 abstain + 1 open_diag
+    #   14 v3.0 (43.75%): 1 v30_proto + 3 v30_wild_rf + 4 v30_multi_roi + 3 v30_ood + 3 v30_params
+    #   12 v4.0 (37.50%): 4 v40_stream_long + 2 v40_deconf_hw + 3 v40_overlap_cert + 3 v40_conformal_hier
+    if seen_wild_protos:
+        sched = (
+            "slot4", "cfo_gap", "v30_proto", "v30_wild_rf", "v30_multi_roi", "v30_ood", "v40_stream_long", "v40_deconf_hw",
+            "abstain", "v30_multi_roi", "v30_ood", "v30_params", "v40_stream_long", "v40_conformal_hier", "v40_overlap_cert", "v40_conformal_hier",
+            "slot4", "cfo_gap", "v30_wild_rf", "v30_wild_rf", "v30_multi_roi", "v30_ood", "v30_params", "v40_stream_long",
+            "open_diag", "v30_multi_roi", "v40_overlap_cert", "v30_params", "v40_stream_long", "v40_deconf_hw", "v40_overlap_cert", "v40_conformal_hier",
+        )
+    else:
+        sched = (
+            "slot4", "cfo_gap", "v30_proto", "v30_proto", "v30_multi_roi", "v30_ood", "v40_stream_long", "v40_deconf_hw",
+            "abstain", "v30_multi_roi", "v30_ood", "v30_params", "v40_stream_long", "v40_conformal_hier", "v40_overlap_cert", "v40_conformal_hier",
+            "slot4", "cfo_gap", "v30_proto", "v30_proto", "v30_multi_roi", "v30_ood", "v30_params", "v40_stream_long",
+            "open_diag", "v30_multi_roi", "v40_overlap_cert", "v30_params", "v40_stream_long", "v40_deconf_hw", "v40_overlap_cert", "v40_conformal_hier",
+        )
+    assert len(sched) == 32
+
+    ood_cycle = (
+        "ood_full8_alien",
+        "ood_full8_alien",
+        "ood_exclude",
+        "ood_full8_id",
+        "ood_full8_alien",
+        "ood_include",
+        "abstain_awgn",
+        "abstain_ar1",
+        "abstain_null",
+    )
+    c1_scen_cycle: tuple[Literal["late_low", "late_mid", "early_low", "early_mid", "high_cont"], ...] = (
+        "late_mid",
+        "late_low",
+        "high_cont",
+        "early_mid",
+        "late_mid",
+        "early_low",
+    )
+    c2_scen_cycle: tuple[Literal["quant_cu8", "lti_7tap", "minor_iq_imb", "noncirc_real"], ...] = (
+        "minor_iq_imb",
+        "quant_cu8",
+        "minor_iq_imb",
+        "lti_7tap",
+        "noncirc_real",
+    )
+    c3_scen_cycle: tuple[Literal["resolved_chirp_tone", "resolved_bimodal_tf", "unident_gauss_col", "single_source"], ...] = (
+        "resolved_chirp_tone",
+        "unident_gauss_col",
+        "single_source",
+        "resolved_bimodal_tf",
+        "unident_gauss_col",
+        "single_source",
+    )
+
+    samples: list[NativeEMSample] = []
+    s4_i = cfo_i = ab_i = op_i = pr_i = mr_i = oa_i = pm_i = wr_i = 0
+    c1_i = c2_i = c3_i = c4_i = 0
+    for idx in range(int(n_samples)):
+        fam = sched[idx % 32]
+        if fam == "slot4":
+            samples.append(_make_one_slot4_sample(rng, s4_cycle[s4_i % len(s4_cycle)], s4_i))
+            s4_i += 1
+        elif fam == "cfo_gap":
+            samples.append(_make_one_cfo_gap_sample(rng, cfo_subs[cfo_i % 4], cfo_i))
+            cfo_i += 1
+        elif fam == "abstain":
+            samples.append(_make_one_abstain_sample(rng, ab_kinds[ab_i % 3], ab_i))
+            ab_i += 1
+        elif fam == "open_diag":
+            samples.append(open_pool[op_i % len(open_pool)])
+            op_i += 1
+        elif fam == "v30_proto":
+            samples.append(_make_one_v30_proto_sample(rng, pr_i))
+            pr_i += 1
+        elif fam == "v30_wild_rf":
+            s_wr = _make_one_v30_wild_rf_sample(rng, wr_i, wild_by_proto, seen_wild_protos)
+            if s_wr.task == "wild_ood_in" and (wr_i // 5) % 2 == 0 and len(seen_wild_protos) >= 2:
+                cand_all = list(seen_wild_protos)
+                rng.shuffle(cand_all)
+                cand_str = ", ".join(cand_all)
+                s_wr.question = (
+                    f"Candidate protocols: {cand_str}. "
+                    "Classify the real-world RF protocol from raw IQ, or output UNKNOWN_OOD if the signal is structured (INFO_OK) "
+                    "yet matches none of the candidates, or ABSTAIN if uninformative noise/null.\n"
+                    "Format: PROTOCOL=<candidate|UNKNOWN_OOD|ABSTAIN>|IS_OOD=<true|false>"
+                )
+                s_wr.meta["candidates"] = cand_all
+            samples.append(s_wr)
+            wr_i += 1
+        elif fam == "v30_multi_roi":
+            samples.append(_make_one_v30_multi_roi_sample(rng, mr_i))
+            mr_i += 1
+        elif fam == "v30_ood":
+            samples.append(_make_one_v30_ood_abstain_sample(rng, oa_i, subkind=ood_cycle[oa_i % len(ood_cycle)]))  # type: ignore[arg-type]
+            oa_i += 1
+        elif fam == "v30_params":
+            samples.append(_make_one_v30_params_sample(rng, pm_i))
+            pm_i += 1
+        elif fam == "v40_stream_long":
+            samples.append(
+                _make_one_v40_stream_long_sample(
+                    rng,
+                    c1_i,
+                    scenario=c1_scen_cycle[c1_i % len(c1_scen_cycle)],
+                    allow_all_high_cont=True,
+                    long_only=True,
+                )
+            )
+            c1_i += 1
+        elif fam == "v40_deconf_hw":
+            samples.append(
+                _make_one_v40_deconf_hw_sample(
+                    rng,
+                    c2_i,
+                    scenario=c2_scen_cycle[c2_i % len(c2_scen_cycle)],
+                )
+            )
+            c2_i += 1
+        elif fam == "v40_overlap_cert":
+            samples.append(
+                _make_one_v40_overlap_sample(
+                    rng,
+                    c3_i,
+                    scenario=c3_scen_cycle[c3_i % len(c3_scen_cycle)],
+                )
+            )
             c3_i += 1
         else:  # v40_conformal_hier
             samples.append(
@@ -791,7 +989,13 @@ def build_v40_c1_to_c4_eval_suites(
         "single_source", "single_source",
     )
     c3_suite: list[NativeEMSample] = [
-        _make_one_v40_overlap_sample(rng, i, scenario=c3_scens[i], fmt_kind="line", n_samples=8192)
+        _make_one_v40_overlap_sample(
+            rng,
+            i,
+            scenario=c3_scens[i],
+            fmt_kind=("json" if (i % 4 == 3) else "line"),
+            n_samples=8192,
+        )
         for i in range(16)
     ]
 
@@ -820,7 +1024,7 @@ def build_v40_c1_to_c4_eval_suites(
             best_leaf = dec.best_leaf
             best_leaf_cal_count = int(dec.best_leaf_cal_count)
             conf_status_target = slot32_status
-            expected_contract_out = slot32_status if wild_bundle is not None else expected_contract_status
+            expected_contract_out = expected_contract_status
         else:
             slot32_status = expected_contract_status
             best_fam = "UNKNOWN_FAMILY_OOD" if expected_contract_status == "NO_FAMILY_ACCEPTED_OOD" else true_sf
@@ -858,31 +1062,59 @@ def build_v40_c1_to_c4_eval_suites(
         )
 
     if wild_bundle is not None:
-        # Group held-out test captures by protocol (first window of distinct capture_id)
-        seen_by_proto: dict[str, list[dict[str, Any]]] = {}
-        seen_caps: set[str] = set()
-        for r in wild_bundle["test_seen"]:
-            cid = str(r["capture_id"])
-            if cid in seen_caps:
-                continue
-            seen_caps.add(cid)
-            seen_by_proto.setdefault(str(r["protocol"]).upper(), []).append(r)
+        ext_c4 = _get_oracle_extractor()
 
-        unseen_by_proto: dict[str, list[dict[str, Any]]] = {}
-        unseen_caps: set[str] = set()
-        for r in wild_bundle["test_unseen_ood"]:
-            cid = str(r["capture_id"])
-            if cid in unseen_caps:
-                continue
-            unseen_caps.add(cid)
-            unseen_by_proto.setdefault(str(r["protocol"]).upper(), []).append(r)
+        def _group_info_ok_sessions_by_proto(records: Sequence[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+            ok_flags: list[bool] = []
+            with torch.no_grad():
+                for start in range(0, len(records), 16):
+                    chunk = records[start : start + 16]
+                    max_l = max(int(np.asarray(r["iq"]).size) for r in chunk)
+                    padded = np.zeros((len(chunk), min(16384, max(8192, max_l))), dtype=np.complex64)
+                    for idx_c, r in enumerate(chunk):
+                        arr = np.asarray(r["iq"], dtype=np.complex64).reshape(-1)[:16384]
+                        padded[idx_c, : arr.size] = arr
+                    telem = ext_c4.extract(padded, k_max_roi=4)["telemetry"]
+                    ok_flags.extend(str(ut.get("info_gate", "")) == "INFO_OK" for ut in telem)
 
-        # 6 calibrated captures across SAT_PSK, LORA_CSS, FM_WBFM, CW_HF_WAV
-        cal_targets = ("SAT_PSK", "LORA_CSS", "FM_WBFM", "CW_HF_WAV", "SAT_PSK", "LORA_CSS")
-        cal_used: dict[str, int] = {}
-        for p in cal_targets:
-            pos = cal_used.get(p, 0)
-            cal_used[p] = pos + 1
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            seen_sids: set[str] = set()
+            for r, is_ok in zip(records, ok_flags):
+                if not is_ok:
+                    continue
+                sid = str(r.get("session_id") or r["capture_id"])
+                if sid in seen_sids:
+                    continue
+                seen_sids.add(sid)
+                grouped.setdefault(str(r["protocol"]).upper(), []).append(r)
+
+            # Fallback only for any protocol with zero INFO_OK sessions
+            fb_sids: set[str] = set()
+            for r in records:
+                p = str(r["protocol"]).upper()
+                if grouped.get(p):
+                    continue
+                sid = str(r.get("session_id") or r["capture_id"])
+                if sid in fb_sids:
+                    continue
+                fb_sids.add(sid)
+                grouped.setdefault(p, []).append(r)
+            return grouped
+
+        # Group held-out test captures by protocol (INFO_OK first, distinct session_id)
+        seen_by_proto = _group_info_ok_sessions_by_proto(wild_bundle["test_seen"])
+        unseen_by_proto = _group_info_ok_sessions_by_proto(wild_bundle["test_unseen_ood"])
+
+        # 6 calibrated captures across leaves with m_leaf >= 21 >= 19 in train INFO_OK sessions
+        cal_targets = (
+            ("SAT_PSK", 0),
+            ("LORA_CSS", 0),
+            ("ISM_OOK", 0),
+            ("CW_HF_WAV", 0),
+            ("SAT_PSK", 1),
+            ("ISM_FSK", 0),
+        )
+        for p, pos in cal_targets:
             bucket = seen_by_proto.get(p) or []
             if pos < len(bucket):
                 r = bucket[pos]
@@ -902,7 +1134,7 @@ def build_v40_c1_to_c4_eval_suites(
         sparse_specs = (
             ("ADSB_OOK", seen_by_proto),
             ("DMR_FSK", seen_by_proto),
-            ("NBIOT_OFDM", seen_by_proto),
+            ("NR5G_OFDM", seen_by_proto),
             ("BLE_GFSK", unseen_by_proto),
             ("TETRA_DQPSK", unseen_by_proto),
             ("AIS_GMSK", unseen_by_proto),
@@ -917,8 +1149,10 @@ def build_v40_c1_to_c4_eval_suites(
                     _make_c4_entry(len(c4_suite), r["iq"], str(r["capture_id"]), p, str(r["modulation_family"]), "FAMILY_OK_LEAF_UNRESOLVED")
                 )
             else:
-                iq_fb, _ = _make_synth_protocol_iq(rng, "GFSK", n_samp=16384, snr_db=12.0)
-                c4_suite.append(_make_c4_entry(len(c4_suite), iq_fb, f"synth_sparse_{p}", p, "FSK", "FAMILY_OK_LEAF_UNRESOLVED"))
+                fallback_mod = "OFDM" if "OFDM" in p else ("OOK_ADSB" if "OOK" in p else "GFSK")
+                fallback_fam = "OFDM" if "OFDM" in p else ("OOK" if "OOK" in p else "FSK")
+                iq_fb, _ = _make_synth_protocol_iq(rng, fallback_mod, n_samp=16384, snr_db=12.0)
+                c4_suite.append(_make_c4_entry(len(c4_suite), iq_fb, f"synth_sparse_{p}", p, fallback_fam, "FAMILY_OK_LEAF_UNRESOLVED"))
 
         # 4 non-superfamily / out-of-manifold captures (WIFI_DSSS + FHSS_HOP + impulsive + real_square)
         dsss_b = unseen_by_proto.get("WIFI_DSSS") or []
@@ -981,6 +1215,7 @@ def build_v40_eval_suites(
 __all__ = [
     "V40_NATIVE_DOMAIN",
     "build_v40_c1_to_c4_eval_suites",
+    "build_v40_consolidation_dataset",
     "build_v40_eval_suites",
     "build_v40_native_dataset",
     "build_wild_rf_eval_suites",

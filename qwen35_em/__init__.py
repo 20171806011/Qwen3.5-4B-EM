@@ -209,6 +209,7 @@ try:
     from .dataset_builder_v40_native import (
         V40_NATIVE_DOMAIN,
         build_v40_c1_to_c4_eval_suites,
+        build_v40_consolidation_dataset,
         build_v40_eval_suites,
         build_v40_native_dataset,
     )
@@ -377,6 +378,7 @@ if _HAS_V40_DATASET_BUILDER:
         [
             "V40_NATIVE_DOMAIN",
             "build_v40_c1_to_c4_eval_suites",
+            "build_v40_consolidation_dataset",
             "build_v40_eval_suites",
             "build_v40_native_dataset",
         ]

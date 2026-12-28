@@ -398,6 +398,9 @@ class OverlapTwoSourceSeparatorV40(nn.Module):
             else:
                 x_iq = x_iq.to(torch.complex64)
 
+            if not (torch.isfinite(x_iq.real).all() and torch.isfinite(x_iq.imag).all()):
+                raise ValueError("Input IQ contains non-finite NaN/Inf values")
+
             device = x_iq.device
             B_sz, N = x_iq.shape
             arr = x_iq.detach().resolve_conj().cpu().numpy()

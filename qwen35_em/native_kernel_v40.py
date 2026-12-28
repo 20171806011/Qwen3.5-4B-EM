@@ -412,6 +412,7 @@ class UnifiedL0V40SlotAdapter(nn.Module):
         stiefel_mode: Literal["frozen", "cayley"] = "frozen",
         v22_page_samples: int = 8192,
         universal_max_samples: int = 16384,
+        stream_split_samples: int = 16384,
         k_max_roi: int = 4,
         semantic_role_anchors: Mapping[str, torch.Tensor] | None = None,
         fit_reference_buffers: bool = True,
@@ -478,7 +479,7 @@ class UnifiedL0V40SlotAdapter(nn.Module):
         self.ood_manifold_ref.eval()
 
         # 3. Frozen v4.0 Constructive Math Operators (C1, C2, C3) + Optional Capture-Level C4 Calibrator
-        self.stream_gdn_op = MultiScaleStreamingComplexGDN().to(dev)
+        self.stream_gdn_op = MultiScaleStreamingComplexGDN(split_samples=int(stream_split_samples)).to(dev)
         self.stream_gdn_op.eval()
         for p in self.stream_gdn_op.parameters():
             p.requires_grad_(False)
@@ -526,7 +527,12 @@ class UnifiedL0V40SlotAdapter(nn.Module):
             return raw_iq
         return raw_iq[:, : self.universal_max_samples]
 
-    def extract_33_slots_from_raw_iq(self, raw_iq: torch.Tensor) -> dict[str, Any]:
+    def extract_33_slots_from_raw_iq(
+        self,
+        raw_iq: torch.Tensor,
+        *,
+        delta_step: float | None = None,
+    ) -> dict[str, Any]:
         """Run exact FP32/complex64 L0 operators on `raw_iq [B, N]` -> `[B, 33, D]` + full telemetry."""
         dev = self.env_to_g.weight.device
         with torch.autocast(device_type=dev.type, enabled=False):
@@ -697,7 +703,7 @@ class UnifiedL0V40SlotAdapter(nn.Module):
                 c1_telem = c1_out["telemetry"]
 
                 # C2 runs AGC-exact passband cyclic coherence + Stirling-Möbius quantization gate
-                c2_out = self.deconf_op(iq_univ)
+                c2_out = self.deconf_op(iq_univ, delta_step=delta_step)
                 deconf_coh_feats = c2_out["deconf_feats"].to(device=dev, dtype=torch.float32)
                 quant_w_cum4 = c2_out["w_cum4"].to(device=dev, dtype=torch.float32)
                 quant_w_cum6 = c2_out["w_cum6"].to(device=dev, dtype=torch.float32)
@@ -904,6 +910,7 @@ def inject_v40_native_slot_kernel(
     stiefel_mode: Literal["frozen", "cayley"] = "frozen",
     v22_page_samples: int = 8192,
     universal_max_samples: int = 16384,
+    stream_split_samples: int = 16384,
     k_max_roi: int = 4,
     semantic_role_anchors: Mapping[str, torch.Tensor] | None = None,
     fit_reference_buffers: bool = True,
@@ -920,6 +927,7 @@ def inject_v40_native_slot_kernel(
         stiefel_mode=stiefel_mode,
         v22_page_samples=v22_page_samples,
         universal_max_samples=universal_max_samples,
+        stream_split_samples=stream_split_samples,
         k_max_roi=k_max_roi,
         semantic_role_anchors=semantic_role_anchors,
         fit_reference_buffers=fit_reference_buffers,

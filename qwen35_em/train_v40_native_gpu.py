@@ -49,6 +49,7 @@ if str(ROOT) not in sys.path:
 from qwen35_em.dataset_builder_v2_native import NativeEMSample  # noqa: E402
 from qwen35_em.dataset_builder_v40_native import (  # noqa: E402
     build_v40_c1_to_c4_eval_suites,
+    build_v40_consolidation_dataset,
     build_v40_native_dataset,
 )
 from qwen35_em.hardware_deconfounder_v40 import (  # noqa: E402
@@ -177,8 +178,9 @@ def fit_v40_conformal_calibrator_from_wild_pool(
     alpha_family: float = 0.05,
     alpha_leaf: float = 0.05,
     shrinkage_gamma: float = 0.35,
+    min_family_cal_count: int = 0,
 ) -> tuple[HierarchicalMondrianConformalCalibrator, dict[str, Any]]:
-    """Pre-fit capture-level C4 Mondrian calibrator on `wild_train_pool` ONLY (zero leakage, 1 vector/capture)."""
+    """Pre-fit capture-level C4 Mondrian calibrator on `INFO_OK` `wild_train_pool` ONLY (zero leakage, 1 vector/capture)."""
     if not wild_train_pool:
         raise ValueError("Cannot fit conformal calibrator on empty wild_train_pool")
     for rec in wild_train_pool:
@@ -186,10 +188,31 @@ def fit_v40_conformal_calibrator_from_wild_pool(
         if proto in WILD_UNSEEN_OOD_PROTOCOLS or proto in UNSEEN_OOD_PROTOCOLS:
             raise ValueError(f"Zero-leakage violation: unseen OOD protocol {proto} in conformal train pool")
 
-    iqs = [np.asarray(r["iq"], dtype=np.complex64) for r in wild_train_pool]
-    cids = [str(r["capture_id"]) for r in wild_train_pool]
-    fams = [str(r.get("modulation_family", "UNKNOWN")).upper() for r in wild_train_pool]
-    lvs = [str(r["protocol"]).upper() for r in wild_train_pool]
+    dev = l0_ad.env_to_g.weight.device
+    univ_max = int(l0_ad.universal_max_samples)
+    ok_records: list[dict[str, Any]] = []
+    with torch.no_grad():
+        for start in range(0, len(wild_train_pool), 16):
+            chunk = wild_train_pool[start : start + 16]
+            max_l = max(int(np.asarray(r["iq"]).size) for r in chunk)
+            padded = np.zeros((len(chunk), min(univ_max, max(8192, max_l))), dtype=np.complex64)
+            for i, r in enumerate(chunk):
+                arr = np.asarray(r["iq"], dtype=np.complex64).reshape(-1)[:univ_max]
+                padded[i, : arr.size] = arr
+            iq_t = torch.from_numpy(padded).to(device=dev)
+            with torch.autocast(device_type=dev.type, enabled=False):
+                telem = l0_ad.universal_extractor.extract(iq_t, k_max_roi=l0_ad.k_max_roi)["telemetry"]
+            for r, ut in zip(chunk, telem):
+                if str(ut.get("info_gate", "")) == "INFO_OK":
+                    ok_records.append(r)
+
+    if not ok_records:
+        raise ValueError("No INFO_OK windows found in wild_train_pool for conformal calibration")
+
+    iqs = [np.asarray(r["iq"], dtype=np.complex64) for r in ok_records]
+    cids = [str(r.get("session_id") or r["capture_id"]) for r in ok_records]
+    fams = [str(r.get("modulation_family", "UNKNOWN")).upper() for r in ok_records]
+    lvs = [str(r["protocol"]).upper() for r in ok_records]
 
     X116 = extract_116d_features_with_adapter(l0_ad, iqs, batch_size=16)
     cal = HierarchicalMondrianConformalCalibrator(
@@ -201,7 +224,17 @@ def fit_v40_conformal_calibrator_from_wild_pool(
     unique_cids = len(set(cids))
     if int(fit_info["num_captures"]) != unique_cids:
         raise RuntimeError(f"Parent count mismatch: {fit_info['num_captures']} vs {unique_cids}")
+    fam_counts = fit_info.get("family_cal_counts", {})
+    if int(min_family_cal_count) > 0 and fam_counts:
+        min_fc = min(int(v) for v in fam_counts.values())
+        if min_fc < int(min_family_cal_count):
+            raise RuntimeError(
+                f"Under-calibrated family count {min_fc} < required {int(min_family_cal_count)}: {fam_counts}"
+            )
+    fit_info["filtered_info_ok_windows"] = len(ok_records)
+    fit_info["total_input_windows"] = len(wild_train_pool)
     fit_info["zero_window_leakage_verified"] = True
+    fit_info["unit_level"] = "session"
     return cal, fit_info
 
 
@@ -284,12 +317,30 @@ def evaluate_wild_rf_disjoint_v40(
     conformal_stats: dict[str, Any] = {"calibrated": cal is not None}
     if cal is not None:
         test_seen = wild_bundle["test_seen"]
-        X_te = extract_116d_features_with_adapter(l0_ad, [r["iq"] for r in test_seen], batch_size=16)
+        dev = l0_ad.env_to_g.weight.device
+        univ_max = int(l0_ad.universal_max_samples)
+        ok_test_seen: list[dict[str, Any]] = []
+        for start in range(0, len(test_seen), 16):
+            chunk = test_seen[start : start + 16]
+            max_l = max(int(np.asarray(r["iq"]).size) for r in chunk)
+            padded = np.zeros((len(chunk), min(univ_max, max(8192, max_l))), dtype=np.complex64)
+            for idx_c, r in enumerate(chunk):
+                arr = np.asarray(r["iq"], dtype=np.complex64).reshape(-1)[:univ_max]
+                padded[idx_c, : arr.size] = arr
+            iq_t = torch.from_numpy(padded).to(device=dev)
+            with torch.autocast(device_type=dev.type, enabled=False):
+                telem = l0_ad.universal_extractor.extract(iq_t, k_max_roi=l0_ad.k_max_roi)["telemetry"]
+            for r, ut in zip(chunk, telem):
+                if str(ut.get("info_gate", "")) == "INFO_OK":
+                    ok_test_seen.append(r)
+
+        agg_source = ok_test_seen if ok_test_seen else list(test_seen)
+        X_te = extract_116d_features_with_adapter(l0_ad, [r["iq"] for r in agg_source], batch_size=16)
         Xc_te, cids_te, fams_te, lvs_te = cal.aggregate_capture_features(
             X_te,
-            [r["capture_id"] for r in test_seen],
-            [r["modulation_family"] for r in test_seen],
-            [r["protocol"] for r in test_seen],
+            [str(r.get("session_id") or r["capture_id"]) for r in agg_source],
+            [r["modulation_family"] for r in agg_source],
+            [r["protocol"] for r in agg_source],
         )
         id_ret = 0
         fam_cov = 0
@@ -308,6 +359,9 @@ def evaluate_wild_rf_disjoint_v40(
         n_te_cap = max(1, len(cids_te))
         conformal_stats.update(
             {
+                "unit_level": "session",
+                "filtered_test_info_ok_windows": len(ok_test_seen),
+                "total_test_windows": len(test_seen),
                 "n_test_seen_captures": len(cids_te),
                 "conformal_id_retention": round(id_ret / float(n_te_cap), 4),
                 "conformal_id_retained_count": id_ret,
@@ -327,18 +381,21 @@ def evaluate_wild_rf_disjoint_v40(
         sp["family_cal_counts"] = fam_counts
         sp["min_family_cal_count"] = conformal_stats["min_family_cal_count"]
 
-        # Also check C4 not-OOD on the exact seen-ID controls (1 per seen protocol)
+        # Also check C4 not-OOD on the exact seen-ID controls (1 session per seen protocol)
         seen_by_cap = {cids_te[i]: Xc_te[i] for i in range(len(cids_te))}
         picked: set[str] = set()
         ctrl_c4_ok = 0
         ctrl_c4_n = 0
-        for r in test_seen:
+        for r in agg_source:
             pr = str(r["protocol"]).upper()
             if pr in picked:
                 continue
+            uid = str(r.get("session_id") or r["capture_id"])
+            xc = seen_by_cap.get(uid)
+            if xc is None:
+                continue
             picked.add(pr)
             ctrl_c4_n += 1
-            xc = seen_by_cap[str(r["capture_id"])]
             if cal.predict_capture(xc).status != "NO_FAMILY_ACCEPTED_OOD":
                 ctrl_c4_ok += 1
         uo["id_ctrl_c4_not_ood_passed"] = ctrl_c4_ok
@@ -417,8 +474,13 @@ def evaluate_v40_c1_to_c4_suites(
 
     # --- Suite C3: 16 overlap separation & honest ambiguity scenes ---
     c3_ok = 0
+    c3_line_ok = 0
+    c3_line_n = 0
+    c3_json_ok = 0
+    c3_json_n = 0
     c3_resolved_ok = 0
     c3_resolved_n = 0
+    c3_sir_gt10_ok = 0
     c3_sir_gt12_ok = 0
     c3_unident_ok = 0
     c3_unident_n = 0
@@ -434,6 +496,7 @@ def evaluate_v40_c1_to_c4_suites(
     for s in suites["v40_c3_overlap_contract"]:
         out = model.analyze_iq(tokenizer, s.iq_page, s.question, max_new_tokens=64, stop_on_newline=True)
         gen = out["answer"].strip()
+        is_json_fmt = str(s.meta.get("fmt_kind", "line")) == "json" or s.target_response.lstrip().startswith("{")
         m_st = _RE_C3_STATUS.search(gen)
         m_id = _RE_C3_IDENT.search(gen)
         pred_st = m_st.group(1) if m_st else ""
@@ -447,6 +510,12 @@ def evaluate_v40_c1_to_c4_suites(
                 pass
         ok = (not out["hard_guarded"]) and (pred_st == s.expected_sem) and (pred_id == s.expected_ans)
         c3_ok += int(ok)
+        if is_json_fmt:
+            c3_json_n += 1
+            c3_json_ok += int(ok)
+        else:
+            c3_line_n += 1
+            c3_line_ok += int(ok)
 
         if s.expected_sem == "RESOLVED_2SRC":
             c3_resolved_n += 1
@@ -461,6 +530,8 @@ def evaluate_v40_c1_to_c4_suites(
                     min(_sir_db(s1_h, s1_t), _sir_db(s2_h, s2_t)),
                     min(_sir_db(s1_h, s2_t), _sir_db(s2_h, s1_t)),
                 )
+                if sir_pair > 10.0:
+                    c3_sir_gt10_ok += 1
                 if sir_pair > 12.0:
                     c3_sir_gt12_ok += 1
         elif s.expected_sem == "OVERLAP_UNIDENTIFIABLE":
@@ -473,6 +544,7 @@ def evaluate_v40_c1_to_c4_suites(
         c3_records.append(
             {
                 "sample_id": s.sample_id,
+                "fmt_kind": "json" if is_json_fmt else "line",
                 "expected": s.target_response,
                 "gen": gen,
                 "ok": ok,
@@ -482,7 +554,9 @@ def evaluate_v40_c1_to_c4_suites(
 
     # --- Suite C4: 18 capture-level hierarchical conformal contract scenes ---
     c4_contract_ok = 0
+    c4_slot32_status_ok = 0
     c4_slot32_exact_ok = 0
+    c4_hier_ok = 0
     c4_false_leaf_exclusions = 0
     m_min_leaf = min_samples_for_exclusion(cal.alpha_leaf if cal is not None else 0.05)
     c4_records: list[dict[str, Any]] = []
@@ -495,25 +569,38 @@ def evaluate_v40_c1_to_c4_suites(
         s32_leaf = str(s.meta["slot32_best_leaf"])
         s32_leaf_m = int(s.meta["slot32_best_leaf_cal_count"])
         pred_status = pred_fam = pred_leaf = ""
-        ok_contract = ok_slot32 = False
+        ok_contract = ok_s32_status = ok_slot32 = ok_hier = False
         try:
             parsed = json.loads(gen)
             pred_status = str(parsed.get("conf_status", ""))
             pred_fam = str(parsed.get("best_family", ""))
             pred_leaf = str(parsed.get("best_leaf", ""))
             ok_contract = (not out["hard_guarded"]) and (pred_status == exp_status)
+            ok_s32_status = (not out["hard_guarded"]) and (pred_status == s32_status)
             ok_slot32 = (
-                (not out["hard_guarded"])
-                and (pred_status == s32_status)
+                ok_s32_status
                 and (pred_fam == s32_fam)
                 and (pred_leaf == s32_leaf)
             )
+            if not out["hard_guarded"] and pred_status in (
+                "FAMILY_AND_LEAF_CALIBRATED",
+                "FAMILY_OK_LEAF_UNRESOLVED",
+                "NO_FAMILY_ACCEPTED_OOD",
+            ):
+                if pred_status == "NO_FAMILY_ACCEPTED_OOD":
+                    ok_hier = (pred_fam == "UNKNOWN_FAMILY_OOD") and (pred_leaf == "UNKNOWN_OOD")
+                elif cal is not None:
+                    ok_hier = cal.leaf_to_family_.get(pred_leaf) == pred_fam
+                else:
+                    ok_hier = True
             if s32_leaf_m < m_min_leaf and pred_status == "FAMILY_AND_LEAF_CALIBRATED":
                 c4_false_leaf_exclusions += 1
         except Exception:
             pass
         c4_contract_ok += int(ok_contract)
+        c4_slot32_status_ok += int(ok_s32_status)
         c4_slot32_exact_ok += int(ok_slot32)
+        c4_hier_ok += int(ok_hier)
         c4_records.append(
             {
                 "sample_id": s.sample_id,
@@ -521,11 +608,14 @@ def evaluate_v40_c1_to_c4_suites(
                 "slot32_status": s32_status,
                 "pred_status": pred_status,
                 "ok_contract": ok_contract,
+                "ok_slot32_status": ok_s32_status,
                 "ok_slot32": ok_slot32,
+                "ok_hier": ok_hier,
                 "gen": gen,
             }
         )
 
+    n_c4 = max(1, len(suites["v40_c4_conformal_contract"]))
     return {
         "wall_seconds": round(time.monotonic() - t0, 2),
         "v40_c1_streaming_65k": {
@@ -548,8 +638,13 @@ def evaluate_v40_c1_to_c4_suites(
             "passed": c3_ok,
             "n": len(suites["v40_c3_overlap_contract"]),
             "acc": round(c3_ok / max(1, len(suites["v40_c3_overlap_contract"])), 4),
+            "line_passed": c3_line_ok,
+            "line_n": c3_line_n,
+            "json_passed": c3_json_ok,
+            "json_n": c3_json_n,
             "resolved_passed": c3_resolved_ok,
             "resolved_n": c3_resolved_n,
+            "resolved_sir_gt10_passed": c3_sir_gt10_ok,
             "resolved_sir_gt12_passed": c3_sir_gt12_ok,
             "unidentifiable_passed": c3_unident_ok,
             "unidentifiable_n": c3_unident_n,
@@ -558,11 +653,17 @@ def evaluate_v40_c1_to_c4_suites(
             "records": c3_records[:16],
         },
         "v40_c4_conformal_contract": {
-            "passed": c4_contract_ok,
+            "passed": c4_slot32_status_ok,
             "n": len(suites["v40_c4_conformal_contract"]),
-            "acc": round(c4_contract_ok / max(1, len(suites["v40_c4_conformal_contract"])), 4),
+            "acc": round(c4_slot32_status_ok / float(n_c4), 4),
+            "slot32_status_passed": c4_slot32_status_ok,
+            "slot32_status_acc": round(c4_slot32_status_ok / float(n_c4), 4),
             "slot32_exact_passed": c4_slot32_exact_ok,
-            "slot32_exact_acc": round(c4_slot32_exact_ok / max(1, len(suites["v40_c4_conformal_contract"])), 4),
+            "slot32_exact_acc": round(c4_slot32_exact_ok / float(n_c4), 4),
+            "contract_status_passed": c4_contract_ok,
+            "contract_status_acc": round(c4_contract_ok / float(n_c4), 4),
+            "hierarchy_consistent_passed": c4_hier_ok,
+            "hierarchy_consistent_acc": round(c4_hier_ok / float(n_c4), 4),
             "false_calibrated_leaf_exclusions": c4_false_leaf_exclusions,
             "records": c4_records[:18],
         },
@@ -637,12 +738,44 @@ def verify_c1_to_c4_math_invariants(
         return 10.0 * math.log10(float(np.sum(np.abs(tr) ** 2)) / max(float(np.sum(np.abs(e - tr) ** 2)), 1e-12))
     sir_pair = max(min(_sir(s1_h, s_ch), _sir(s2_h, s_tn)), min(_sir(s1_h, s_tn), _sir(s2_h, s_ch)))
 
-    # C4 calibrator roundtrip check
+    # C4 calibrator roundtrip & synthetic 3-regime separation check
     cal_rt_ok = True
     if calibrator is not None:
         cal_rt = HierarchicalMondrianConformalCalibrator.from_state_dict(calibrator.to_state_dict())
         probe_v = np.zeros((116,), dtype=np.float64)
         cal_rt_ok = calibrator.predict_capture(probe_v).status == cal_rt.predict_capture(probe_v).status
+
+    rng_c4 = np.random.default_rng(95003)
+    x_sep, cid_sep, fam_sep, lv_sep = [], [], [], []
+    for k in range(22):
+        x_sep.append(rng_c4.normal(loc=8.0, scale=0.20, size=(116,)))
+        cid_sep.append(f"c4_css_{k:02d}")
+        fam_sep.append("CSS")
+        lv_sep.append("LORA_CSS")
+    for k in range(22):
+        x_sep.append(rng_c4.normal(loc=-8.0, scale=0.20, size=(116,)))
+        cid_sep.append(f"c4_fsk_a_{k:02d}")
+        fam_sep.append("FSK_CPM")
+        lv_sep.append("ISM_FSK")
+    for k in range(3):
+        x_sep.append(rng_c4.normal(loc=-7.5, scale=0.20, size=(116,)))
+        cid_sep.append(f"c4_fsk_b_{k:02d}")
+        fam_sep.append("FSK_CPM")
+        lv_sep.append("DMR_FSK")
+    cal_3 = HierarchicalMondrianConformalCalibrator(alpha_family=0.05, alpha_leaf=0.05, shrinkage_gamma=0.35)
+    cal_3.fit_capture_level(np.asarray(x_sep, dtype=np.float64), cid_sep, fam_sep, lv_sep, cal_fraction=0.0)
+    d_cal = cal_3.predict_capture(np.full((116,), 8.0, dtype=np.float64))
+    d_unres = cal_3.predict_capture(np.full((116,), -7.5, dtype=np.float64))
+    d_ood = cal_3.predict_capture(np.full((116,), 25.0, dtype=np.float64))
+    c4_three_state_ok = (
+        d_cal.status == "FAMILY_AND_LEAF_CALIBRATED"
+        and d_cal.best_family == "CSS"
+        and cal_3.leaf_to_family_.get(d_cal.best_leaf) == d_cal.best_family
+        and d_unres.status == "FAMILY_OK_LEAF_UNRESOLVED"
+        and d_unres.best_family == "FSK_CPM"
+        and cal_3.leaf_to_family_.get(d_unres.best_leaf) == d_unres.best_family
+        and d_ood.status == "NO_FAMILY_ACCEPTED_OOD"
+    )
 
     return {
         "c1_block_vs_seq_f64": max_err_64,
@@ -656,6 +789,7 @@ def verify_c1_to_c4_math_invariants(
         "c3_qr_kappa_2": float(sol["kappa_2"]),
         "c3_chirp_tone_sir_db": sir_pair,
         "c4_calibrator_roundtrip_ok": cal_rt_ok,
+        "c4_three_state_separation_ok": bool(c4_three_state_ok),
     }
 
 
@@ -667,6 +801,10 @@ def main() -> int:
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--seed", type=int, default=40002)
     ap.add_argument("--init-v30-dir", default="")
+    ap.add_argument("--init-v40-dir", default="")
+    ap.add_argument("--consolidation", action="store_true")
+    ap.add_argument("--refit-conformal", action="store_true")
+    ap.add_argument("--lr-scale", type=float, default=1.0)
     ap.add_argument("--realrf-npz", default="")
     ap.add_argument("--realrf-meta", default="")
     ap.add_argument("--wild-bundle-npz", default="")
@@ -676,6 +814,11 @@ def main() -> int:
     ap.add_argument("--prior-train-meta-json", default="")
     ap.add_argument("--smoke-cpu", action="store_true")
     args = ap.parse_args()
+
+    if args.init_v30_dir and args.init_v40_dir:
+        raise ValueError("Pass only one of --init-v30-dir or --init-v40-dir")
+    if args.eval_only_dir and (args.init_v30_dir or args.init_v40_dir):
+        raise ValueError("--eval-only-dir cannot be combined with --init-v30-dir or --init-v40-dir")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -715,6 +858,7 @@ def main() -> int:
     train_wall = 0.0
     loss_hist: list[dict[str, Any]] = []
     warm_info: dict[str, Any] | None = None
+    prior_lineage: list[dict[str, Any]] = []
     conformal_fit_info: dict[str, Any] | None = None
     stiefel_err_pre = 0.0
     ortho_pre: dict[str, Any] = {}
@@ -753,6 +897,7 @@ def main() -> int:
             ortho_pre = dict(prior.get("v40_ortho_pre", ortho_pre))
             ema_start = int(prior.get("tail_ema_start", ema_start))
             ema_beta = float(prior.get("tail_ema_beta", ema_beta))
+            prior_lineage = list(prior.get("stage_lineage") or [])
             if prior.get("export_info"):
                 exp_info.update(prior["export_info"])
         print(
@@ -761,64 +906,161 @@ def main() -> int:
             flush=True,
         )
     else:
-        cfg = Qwen3_5EMNativeV40Config(
-            base_model_name_or_path=args.base_model,
-            base_model_revision=args.base_revision,
-            em_page_samples=8192,
-            em_universal_max_samples=16384,
-            em_stream_max_samples=131072,
-            em_stiefel_mode="frozen",
-            em_lora_layers=(3, 7, 11, 15, 19, 23, 27, 31),
-            em_attn_lora_rank=16,
-            em_attn_lora_alpha=16.0,
-            em_mlp_lora_rank=8,
-            em_mlp_lora_alpha=8.0,
-            em_k_max_roi=4,
-            em_hard_abstain_guard=True,
-        )
-        model = Qwen3_5EMNativeV40ForCausalLM(cfg, base_model=base_model, tokenizer_for_anchors=tokenizer)
-        if args.init_v30_dir:
-            warm_info = load_v30_warm_start_into_v40(model, args.init_v30_dir)
-            print(f"[WARM-START] Loaded v3.0 GA weights from {args.init_v30_dir}: {warm_info}", flush=True)
+        if args.init_v40_dir:
+            init_v40_p = Path(args.init_v40_dir)
+            print(f"[WARM-START-v4.0] Loading trained v4.0 checkpoint from {init_v40_p} (verify_sha256=True)...", flush=True)
+            model = Qwen3_5EMNativeV40ForCausalLM.from_em_pretrained(
+                init_v40_p,
+                base_model=base_model,
+                verify_sha256=True,
+                torch_dtype=model_dtype,
+            ).to(device)
+            l0_ad = model.get_l0_adapter()
+            stiefel_err_pre = l0_ad.stiefel_pair.composite_gram_error()
+            assert stiefel_err_pre < 1e-6, f"Pre-consolidation Stiefel error violated: {stiefel_err_pre:.3e}"
+            from qwen35_em.native_kernel_v40 import _collect_legacy_29_role_matrix
 
-        l0_ad = model.get_l0_adapter()
-        stiefel_err_pre = l0_ad.stiefel_pair.composite_gram_error()
-        ortho_pre = l0_ad.slot_tokenizer.reorthogonalize_v40_roles_against_legacy_()
-        print(
-            f"[V4.0-33Slot] Injected: l0_trainable={model.native_kernel_info['l0_trainable_params']:,}, "
-            f"lora={model.lora_info['added_trainable_params']:,}, stiefel_err_pre={stiefel_err_pre:.2e}, "
-            f"ortho_cross={ortho_pre['max_cross_dot']:.2e}",
-            flush=True,
-        )
+            leg_29 = _collect_legacy_29_role_matrix(l0_ad.slot_tokenizer.v30_tokenizer).detach().to(torch.float64)
+            v40_r = l0_ad.slot_tokenizer.v40_role_embeddings.detach().to(torch.float64)
+            leg_u = leg_29 / leg_29.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+            v40_u = v40_r / v40_r.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+            ortho_cross_val = float((leg_u @ v40_u.T).abs().max().item()) if v40_r.numel() else 0.0
+            ortho_pre = {"max_cross_dot": ortho_cross_val, "preserved_trained_v40_roles": True}
+            warm_info = {
+                "source_v40_dir": str(init_v40_p),
+                "v40_weights_sha256": str(model.config.em_native_weights_sha256),
+                "conformal_sha256": str(model.config.em_conformal_calibrator_sha256),
+                "conformal_loaded_from_ckpt": l0_ad.conformal_calibrator is not None,
+            }
+            if args.prior_train_meta_json and Path(args.prior_train_meta_json).is_file():
+                prior_meta = json.loads(Path(args.prior_train_meta_json).read_text(encoding="utf-8"))
+                prior_lineage = list(prior_meta.get("stage_lineage") or [])
+                if not prior_lineage and (
+                    prior_meta.get("train_wall_seconds") is not None or prior_meta.get("loss_history") is not None
+                ):
+                    prior_lineage = [
+                        {
+                            "stage": "stage_a",
+                            "log_file": "",
+                            "train_wall_seconds": float(prior_meta.get("train_wall_seconds", 0.0) or 0.0),
+                            "loss_steps": len(prior_meta.get("loss_history") or []),
+                            "weights_sha256": str((prior_meta.get("export_info") or {}).get("sha256", "")),
+                        }
+                    ]
+                if prior_meta.get("warm_start") is not None:
+                    warm_info["stage_a_warm_start"] = prior_meta["warm_start"]
+                if prior_meta.get("v40_ortho_pre") is not None:
+                    warm_info["stage_a_v40_ortho_pre"] = prior_meta["v40_ortho_pre"]
+                if prior_meta.get("export_info") is not None:
+                    warm_info["stage_a_export_info"] = prior_meta["export_info"]
+                if prior_lineage:
+                    sa_e = prior_lineage[0]
+                    warm_info["stage_a_train_wall_seconds"] = float(sa_e.get("train_wall_seconds", 0.0) or 0.0)
+                    warm_info["stage_a_loss_steps"] = int(sa_e.get("loss_steps", sa_e.get("loss_points", 0)) or 0)
+                if prior_meta.get("train_wall_seconds") is not None:
+                    warm_info["prior_train_wall_seconds"] = float(prior_meta["train_wall_seconds"])
+                if prior_meta.get("loss_history") is not None:
+                    warm_info["prior_loss_steps"] = len(prior_meta["loss_history"])
+                if prior_lineage:
+                    warm_info["prior_stage_lineage"] = prior_lineage
+            print(
+                f"[WARM-START-v4.0] Loaded OK: stiefel_err_pre={stiefel_err_pre:.2e}, "
+                f"ortho_cross_measured={ortho_cross_val:.2e}, conformal_loaded={warm_info['conformal_loaded_from_ckpt']}",
+                flush=True,
+            )
+        else:
+            cfg = Qwen3_5EMNativeV40Config(
+                base_model_name_or_path=args.base_model,
+                base_model_revision=args.base_revision,
+                em_page_samples=8192,
+                em_universal_max_samples=16384,
+                em_stream_max_samples=131072,
+                em_stiefel_mode="frozen",
+                em_lora_layers=(3, 7, 11, 15, 19, 23, 27, 31),
+                em_attn_lora_rank=16,
+                em_attn_lora_alpha=16.0,
+                em_mlp_lora_rank=8,
+                em_mlp_lora_alpha=8.0,
+                em_k_max_roi=4,
+                em_hard_abstain_guard=True,
+            )
+            model = Qwen3_5EMNativeV40ForCausalLM(cfg, base_model=base_model, tokenizer_for_anchors=tokenizer)
+            if args.init_v30_dir:
+                warm_info = load_v30_warm_start_into_v40(model, args.init_v30_dir)
+                print(f"[WARM-START] Loaded v3.0 GA weights from {args.init_v30_dir}: {warm_info}", flush=True)
+
+            l0_ad = model.get_l0_adapter()
+            stiefel_err_pre = l0_ad.stiefel_pair.composite_gram_error()
+            ortho_pre = l0_ad.slot_tokenizer.reorthogonalize_v40_roles_against_legacy_()
+            print(
+                f"[V4.0-33Slot] Injected: l0_trainable={model.native_kernel_info['l0_trainable_params']:,}, "
+                f"lora={model.lora_info['added_trainable_params']:,}, stiefel_err_pre={stiefel_err_pre:.2e}, "
+                f"ortho_cross={ortho_pre['max_cross_dot']:.2e}",
+                flush=True,
+            )
 
         g1_pre = verify_gate1_byte_equal_v40(model, tokenizer, gate1_refs, device)
         assert g1_pre["byte_equal"], f"Pre-train Gate 1 failed: {g1_pre}"
         print(f"[Gate 1 PRE] byte_equal={g1_pre['byte_equal']} max_abs_diff={g1_pre['max_abs_diff']}", flush=True)
 
-        conformal_cal = None
+        conformal_cal = l0_ad.conformal_calibrator if args.init_v40_dir else None
         if wild_train_pool is not None:
-            conformal_cal, conformal_fit_info = fit_v40_conformal_calibrator_from_wild_pool(
-                l0_ad,
-                wild_train_pool,
-                alpha_family=0.05,
-                alpha_leaf=0.05,
-                shrinkage_gamma=0.35,
-            )
-            model.attach_conformal_calibrator(conformal_cal)
-            print(f"[C4 PRE-FIT] Calibrator fitted on wild_train_pool ONLY: {conformal_fit_info}", flush=True)
+            if conformal_cal is None or args.refit_conformal:
+                conformal_cal, conformal_fit_info = fit_v40_conformal_calibrator_from_wild_pool(
+                    l0_ad,
+                    wild_train_pool,
+                    alpha_family=0.05,
+                    alpha_leaf=0.05,
+                    shrinkage_gamma=0.35,
+                    min_family_cal_count=0 if args.smoke_cpu else 20,
+                )
+                model.attach_conformal_calibrator(conformal_cal)
+                print(f"[C4 PRE-FIT] Calibrator fitted on wild_train_pool ONLY: {conformal_fit_info}", flush=True)
+            else:
+                conformal_fit_info = {
+                    "loaded_from_v40_ckpt": True,
+                    "num_captures": int(sum(v.size for v in conformal_cal.family_cal_scores_.values())),
+                    "family_cal_counts": {f: int(v.size) for f, v in sorted(conformal_cal.family_cal_scores_.items())},
+                    "leaf_cal_counts": {lf: int(v.size) for lf, v in sorted(conformal_cal.leaf_cal_scores_.items())},
+                    "zero_window_leakage_verified": True,
+                }
+                print(f"[C4 PRE-FIT] Reusing checkpoint conformal calibrator: {conformal_fit_info}", flush=True)
 
+        if args.prior_train_meta_json and Path(args.prior_train_meta_json).is_file():
+            prior = json.loads(Path(args.prior_train_meta_json).read_text(encoding="utf-8"))
+            if not prior_lineage:
+                prior_lineage = list(prior.get("stage_lineage") or [])
+            if isinstance(warm_info, dict):
+                warm_info["prior_train_wall_seconds"] = float(prior.get("train_wall_seconds", 0.0) or 0.0)
+                warm_info["prior_loss_steps"] = len(prior.get("loss_history", []))
+                if prior_lineage:
+                    warm_info["prior_stage_lineage"] = prior_lineage
+                    if "stage_a_train_wall_seconds" not in warm_info:
+                        sa_e = prior_lineage[0]
+                        warm_info["stage_a_train_wall_seconds"] = float(sa_e.get("train_wall_seconds", 0.0) or 0.0)
+                        warm_info["stage_a_loss_steps"] = int(sa_e.get("loss_steps", sa_e.get("loss_points", 0)) or 0)
+
+        mode_label = "Stage-B consolidation" if args.consolidation else "multi-task"
         print(
-            f"[V4.0-33Slot] Building {args.steps * args.batch_size} multi-task pages "
+            f"[V4.0-33Slot] Building {args.steps * args.batch_size} {mode_label} pages "
             f"(zero_gate2_sdr=True, wild_train={len(wild_train_pool) if wild_train_pool else 0})...",
             flush=True,
         )
-        train_samples = build_v40_balanced_stream(
-            steps=args.steps,
-            batch_size=args.batch_size,
-            seed=args.seed,
-            wild_train_pool=wild_train_pool,
-            conformal_calibrator=conformal_cal,
-        )
+        if args.consolidation:
+            train_samples = build_v40_consolidation_dataset(
+                n_samples=int(args.steps) * int(args.batch_size),
+                seed=int(args.seed),
+                wild_train_pool=wild_train_pool,
+                conformal_calibrator=conformal_cal,
+            )
+        else:
+            train_samples = build_v40_balanced_stream(
+                steps=args.steps,
+                batch_size=args.batch_size,
+                seed=args.seed,
+                wild_train_pool=wild_train_pool,
+                conformal_calibrator=conformal_cal,
+            )
 
         p_virt = [model.virtual_slot_placeholders]
         v40_head_names = (
@@ -858,22 +1100,24 @@ def main() -> int:
             f"Trainable param partition mismatch: grouped={len(all_p)} vs total={len(expected_trainable)}"
         )
 
+        lr_scale = float(args.lr_scale)
         opt = torch.optim.AdamW(
             [
-                {"params": p_virt, "lr": 4e-4, "weight_decay": 0.0},
-                {"params": p_v40_heads, "lr": 1.8e-3, "weight_decay": 0.01},
-                {"params": p_v30_tok, "lr": 6e-4, "weight_decay": 0.01},
-                {"params": p_l0_ctrl, "lr": 4e-4, "weight_decay": 0.01},
-                {"params": p_lora, "lr": 2.5e-4, "weight_decay": 0.01},
+                {"params": p_virt, "lr": 4e-4 * lr_scale, "weight_decay": 0.0},
+                {"params": p_v40_heads, "lr": 1.8e-3 * lr_scale, "weight_decay": 0.01},
+                {"params": p_v30_tok, "lr": 6e-4 * lr_scale, "weight_decay": 0.01},
+                {"params": p_l0_ctrl, "lr": 4e-4 * lr_scale, "weight_decay": 0.01},
+                {"params": p_lora, "lr": 2.5e-4 * lr_scale, "weight_decay": 0.01},
             ]
         )
         warmup_steps = min(20, max(1, args.steps // 20))
+        min_lr_floor = 0.05 if args.consolidation else 0.02
 
         def _lr_lambda(st: int) -> float:
             if st < warmup_steps:
                 return float(st + 1) / float(warmup_steps)
             prog = float(st - warmup_steps) / float(max(1, args.steps - warmup_steps))
-            return 0.02 + 0.98 * 0.5 * (1.0 + math.cos(math.pi * prog))
+            return min_lr_floor + (1.0 - min_lr_floor) * 0.5 * (1.0 + math.cos(math.pi * prog))
 
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda=_lr_lambda)
 
@@ -1001,17 +1245,46 @@ def main() -> int:
         export_dir,
         verify_sha256=True,
         torch_dtype=model_dtype,
+        local_files_only=True,
     ).to(device)
     reloaded.eval()
     g1_reload = verify_gate1_byte_equal_v40(reloaded, tokenizer, gate1_refs, device)
     assert g1_reload["byte_equal"], f"Post-reload Gate 1 failed: {g1_reload}"
     if conformal_cal is not None:
         assert reloaded.get_l0_adapter().conformal_calibrator is not None, "Reloaded model missing conformal_calibrator"
+    del reloaded
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    reloaded_auto = Qwen3_5EMNativeV40ForCausalLM.from_pretrained(
+        export_dir,
+        verify_sha256=True,
+        torch_dtype=model_dtype,
+        local_files_only=True,
+    ).to(device)
+    reloaded_auto.eval()
+    g1_reload_auto = verify_gate1_byte_equal_v40(reloaded_auto, tokenizer, gate1_refs, device)
+    assert g1_reload_auto["byte_equal"], f"Post-reload from_pretrained Gate 1 failed: {g1_reload_auto}"
     print(
-        f"[RELOAD VERIFY] from_em_pretrained(verify_sha256=True) OK: "
+        f"[RELOAD VERIFY] from_em_pretrained + from_pretrained(verify_sha256=True) OK: "
         f"byte_equal={g1_reload['byte_equal']} max_abs_diff={g1_reload['max_abs_diff']}",
         flush=True,
     )
+
+    if not args.eval_only_dir:
+        cur_stage_entry = {
+            "stage": f"stage_consol_s{int(args.seed)}" if args.consolidation else f"stage_a_s{int(args.seed)}",
+            "seed": int(args.seed),
+            "steps": int(args.steps),
+            "train_wall_seconds": float(train_wall),
+            "loss_steps": len(loss_hist),
+            "weights_sha256": str(exp_info.get("sha256", "")),
+        }
+        full_lineage = list(prior_lineage) + [cur_stage_entry]
+    else:
+        full_lineage = list(prior_lineage)
+    if full_lineage:
+        exp_info["stage_lineage"] = full_lineage
 
     report = {
         "schema": "qwen35_4b_em_v40_ga_33slot_eval_report_v1",
@@ -1032,6 +1305,7 @@ def main() -> int:
         "gpu_name": gpu_name,
         "peak_vram_gb": peak_vram_gb,
         "warm_start": warm_info,
+        "stage_lineage": full_lineage,
         "conformal_prefit_info": conformal_fit_info,
         "stiefel_composite_gram_err_pre": stiefel_err_pre,
         "stiefel_composite_gram_err_post": stiefel_err_post,

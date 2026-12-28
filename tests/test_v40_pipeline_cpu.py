@@ -3,7 +3,7 @@
 Black-box verification of M2 & `SPEC.md` contracts on CPU before any GPU allocation:
   1. `build_v40_conformal_feature_vector()` `[B, 116]` & exact `cum_feats * quant_w_cum4` gating
      match between `native_kernel_v40.py` and `train_v40_native_gpu.py`.
-  2. `classify_v40_prompt_mode()` priority (`v22` > `v40_overlap` > `v30` > `generic`) and
+  2. `classify_v40_prompt_mode()` priority (`v40_overlap` > `v30` > `v22` > `generic`) and
      `analyze_iq()` `v40_overlap` guard exemption (non-null probes do not short-circuit via `univ_hard`).
   3. `HierarchicalMondrianConformalCalibrator.fit_capture_level(cal_fraction=0.0)` fold-excluded
      LOO `(mu_loo_g, sd_loo_g)` vs full-`N_cap` inference stats & exact Mondrian leaf status rules.
@@ -26,6 +26,7 @@ import math
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -42,13 +43,16 @@ if str(ROOT) not in sys.path:
 from build_v40_release import FLAT_MODULES, export_v40_release  # noqa: E402
 from qwen35_em.dataset_builder_v40_native import (  # noqa: E402
     build_v40_c1_to_c4_eval_suites,
+    build_v40_consolidation_dataset,
     build_v40_native_dataset,
 )
+from qwen35_em.hardware_deconfounder_v40 import HardwareDeconfoundedSpectralCoherenceOp  # noqa: E402
 from qwen35_em.hierarchical_conformal_v40 import (  # noqa: E402
     CANONICAL_SUPERFAMILIES,
     HierarchicalMondrianConformalCalibrator,
     min_samples_for_exclusion,
 )
+from qwen35_em.overlap_separator_v40 import OverlapTwoSourceSeparatorV40  # noqa: E402
 from qwen35_em.modeling_qwen3_5_em_native_v30 import (  # noqa: E402
     Qwen3_5EMNativeV30Config,
     Qwen3_5EMNativeV30ForCausalLM,
@@ -64,6 +68,11 @@ from qwen35_em.native_kernel_v40 import (  # noqa: E402
     V40_KEY_ANCHORED_IQ_TEMPLATE,
     build_v40_conformal_feature_vector,
 )
+from qwen35_em.streaming_complex_gdn_v40 import (  # noqa: E402
+    MultiScaleStreamingComplexGDN,
+    STREAM_V4_FEATURE_NAMES,
+    STREAM_V4_ODD_MASK,
+)
 from qwen35_em.train_v40_native_gpu import (  # noqa: E402
     _train_sample_backward_v40,
     build_v40_balanced_stream,
@@ -73,7 +82,11 @@ from qwen35_em.train_v40_native_gpu import (  # noqa: E402
 from qwen35_em.universal_em_invariants import D_CAF, D_CUM, D_HW  # noqa: E402
 from qwen35_em.universal_slot_bank import V30_NUM_SLOTS  # noqa: E402
 from qwen35_em.wild_rf_benchmark import UNSEEN_OOD_PROTOCOLS, _generate_base_waveform  # noqa: E402
-from qwen35_em.wild_rf_datasets import WILD_UNSEEN_OOD_PROTOCOLS, load_wild_split_bundle_npz  # noqa: E402
+from qwen35_em.wild_rf_datasets import (  # noqa: E402
+    WILD_UNSEEN_OOD_PROTOCOLS,
+    load_wild_iq_file,
+    load_wild_split_bundle_npz,
+)
 
 
 class _ByteTinyTokenizer:
@@ -251,11 +264,15 @@ def test_116d_conformal_vector_cum_gated_alignment() -> None:
 
 
 def test_prompt_mode_routing_and_v40_overlap_guard_exemption() -> None:
-    # 1. Exact priority: v22 > v40_overlap > v30 > generic
+    # 1. Exact priority: v40_overlap > v30 > v22 > generic
     assert classify_v40_prompt_mode("Bindings: A0=S0\nTask: SIGN A0>A1") == "v22"
     assert classify_v40_prompt_mode("Return JSON with keys: info_gate, mode, cfo_sign, cfo_quad_band, gap_verdict, abstain.") == "v22"
     assert classify_v40_prompt_mode("请判断频偏方向与静音跨空隙。") == "v22"
-    assert classify_v40_prompt_mode("Task: SIGN A0>A1 using SEP_CERT") == "v22"
+    assert classify_v40_prompt_mode("Compute CFO sign and GAP phase.") == "v22"
+    assert classify_v40_prompt_mode("Task: SIGN A0>A1 using SEP_CERT") == "v40_overlap"
+    assert classify_v40_prompt_mode("Diagnose SEP_CERT overlap_status with CFO and BAND notes.") == "v40_overlap"
+    assert classify_v40_prompt_mode("Report STREAM_GDN duty_band BAND and late_burst GAP with CFO summary.") == "v30"
+    assert classify_v40_prompt_mode("Classify protocol with BAND and CFO context.") == "v30"
 
     assert classify_v40_prompt_mode("Diagnose two_source overlap_status using SEP_CERT.") == "v40_overlap"
     assert classify_v40_prompt_mode("Format: SEP_STATUS=<RESOLVED_2SRC|OVERLAP_UNIDENTIFIABLE|SINGLE_OR_MISMATCH>|IDENTIFIABLE=<true|false>") == "v40_overlap"
@@ -352,16 +369,16 @@ def test_conformal_fold_excluded_loo_and_leaf_status_semantics() -> None:
     css_idxs = [idx for idx, f in enumerate(fams_u) if f == "CSS"]
     expected_css_loo = []
     naive_css_scores = []
-    Z_full = np.clip((X_cap - cal.mu_global_) / cal.sd_global_, -6.0, 6.0)
+    Z_full = np.clip((X_cap - cal.mu_global_) / cal.sd_global_, -25.0, 25.0)
     for i in css_idxs:
         others_g = [k for k in range(len(X_cap)) if k != i]
         X_pool_loo = X_cap[others_g]
         mu_loo_g = np.mean(X_pool_loo, axis=0)
         sd_loo_g = np.maximum(np.std(X_pool_loo, axis=0), 1e-4)
-        Z_pool_loo = np.clip((X_pool_loo - mu_loo_g) / sd_loo_g, -6.0, 6.0)
+        Z_pool_loo = np.clip((X_pool_loo - mu_loo_g) / sd_loo_g, -25.0, 25.0)
         others_f = [j for j in css_idxs if j != i]
-        Z_fam_loo = np.clip((X_cap[others_f] - mu_loo_g) / sd_loo_g, -6.0, 6.0)
-        z_i_loo = np.clip((X_cap[i] - mu_loo_g) / sd_loo_g, -6.0, 6.0)
+        Z_fam_loo = np.clip((X_cap[others_f] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
+        z_i_loo = np.clip((X_cap[i] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
         inv_loo = cal._fit_shrinkage_prec(Z_fam_loo, Z_pool_loo)
         expected_css_loo.append(cal._mahal_sq(z_i_loo, np.mean(Z_fam_loo, axis=0), inv_loo))
 
@@ -381,10 +398,10 @@ def test_conformal_fold_excluded_loo_and_leaf_status_semantics() -> None:
         X_pool_loo = X_cap[others_g]
         mu_loo_g = np.mean(X_pool_loo, axis=0)
         sd_loo_g = np.maximum(np.std(X_pool_loo, axis=0), 1e-4)
-        Z_pool_loo = np.clip((X_pool_loo - mu_loo_g) / sd_loo_g, -6.0, 6.0)
+        Z_pool_loo = np.clip((X_pool_loo - mu_loo_g) / sd_loo_g, -25.0, 25.0)
         others_f = [j for j in fsk_idxs if j != i]
-        Z_fam_loo = np.clip((X_cap[others_f] - mu_loo_g) / sd_loo_g, -6.0, 6.0)
-        z_i_loo = np.clip((X_cap[i] - mu_loo_g) / sd_loo_g, -6.0, 6.0)
+        Z_fam_loo = np.clip((X_cap[others_f] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
+        z_i_loo = np.clip((X_cap[i] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
         inv_loo = cal._fit_shrinkage_prec(Z_fam_loo, Z_pool_loo)
         expected_fsk_loo.append(cal._mahal_sq(z_i_loo, np.mean(Z_fam_loo, axis=0), inv_loo))
 
@@ -405,6 +422,12 @@ def test_conformal_fold_excluded_loo_and_leaf_status_semantics() -> None:
     dec_fsk = cal.predict_capture(np.zeros((16,), dtype=np.float64))
     assert dec_fsk.status == "FAMILY_OK_LEAF_UNRESOLVED"
     assert dec_fsk.best_family == "FSK_CPM"
+
+    # Gap 2 parent-leaf consistency across boundary/interior probes
+    for probe_val in np.linspace(-2.0, 22.0, 12):
+        dec_p = cal.predict_capture(np.full((16,), float(probe_val), dtype=np.float64))
+        if dec_p.status != "NO_FAMILY_ACCEPTED_OOD" and dec_p.best_family in cal.leaf_to_family_.values():
+            assert dec_p.best_family == cal.leaf_to_family_[dec_p.best_leaf]
 
     dec_ood = cal.predict_capture(np.full((16,), 40.0, dtype=np.float64))
     assert dec_ood.status == "NO_FAMILY_ACCEPTED_OOD"
@@ -479,11 +502,26 @@ def test_dataset_builder_v40_stratification_zero_leakage_and_c1_to_c4_suites() -
     assert c3_sems.count("RESOLVED_2SRC") == 8
     assert c3_sems.count("OVERLAP_UNIDENTIFIABLE") == 6
     assert c3_sems.count("SINGLE_OR_MISMATCH") == 2
+    assert sum(1 for s in c3 if s.target_response.startswith("SEP_STATUS=")) == 12
+    assert sum(1 for s in c3 if s.target_response.lstrip().startswith("{")) == 4
+    for s in c3:
+        if s.target_response.lstrip().startswith("{"):
+            pj = json.loads(s.target_response)
+            assert set(pj.keys()) == {"sep_status", "identifiable", "abstain"}
 
     c4_statuses = [s.meta["expected_contract_status"] for s in c4]
     assert c4_statuses.count("FAMILY_AND_LEAF_CALIBRATED") == 6
     assert c4_statuses.count("FAMILY_OK_LEAF_UNRESOLVED") == 8
     assert c4_statuses.count("NO_FAMILY_ACCEPTED_OOD") == 4
+    for s in c4:
+        assert "expected_contract_status" in s.meta and "slot32_status" in s.meta
+        obj = json.loads(s.target_response)
+        assert obj["conf_status"] == s.meta["slot32_status"]
+        assert s.meta["expected_contract_status"] in {
+            "FAMILY_AND_LEAF_CALIBRATED",
+            "FAMILY_OK_LEAF_UNRESOLVED",
+            "NO_FAMILY_ACCEPTED_OOD",
+        }
 
 
 def test_warm_start_conformal_prefit_grad_loss_weighting_and_fail_closed_reload() -> None:
@@ -529,13 +567,29 @@ def test_warm_start_conformal_prefit_grad_loss_weighting_and_fail_closed_reload(
         with pytest.raises(ValueError, match="SHA-256"):
             load_v30_warm_start_into_v40(model, bad_v30_dir)
 
-        # 2. Pre-step-1 wild_train_pool conformal calibrator fitting (zero OOD + zero window leakage)
+        # 2. Pre-step-1 wild_train_pool conformal calibrator fitting (zero OOD + zero window leakage + non-INFO_OK skip)
         l0 = model.get_l0_adapter()
-        bad_pool = [*wild_pool, {"capture_id": "ood_leak", "protocol": WILD_UNSEEN_OOD_PROTOCOLS[0], "modulation_family": "FSK", "iq": wild_pool[0]["iq"]}]
-        with pytest.raises(ValueError, match="Zero-leakage"):
-            fit_v40_conformal_calibrator_from_wild_pool(l0, bad_pool)
-        fitted_cal, fit_info = fit_v40_conformal_calibrator_from_wild_pool(l0, wild_pool)
+        for ood_proto in (WILD_UNSEEN_OOD_PROTOCOLS[0], UNSEEN_OOD_PROTOCOLS[0]):
+            bad_pool = [*wild_pool, {"capture_id": "ood_leak", "protocol": ood_proto, "modulation_family": "FSK", "iq": wild_pool[0]["iq"]}]
+            with pytest.raises(ValueError, match="Zero-leakage"):
+                fit_v40_conformal_calibrator_from_wild_pool(l0, bad_pool)
+
+        pool_with_zero = [
+            *wild_pool,
+            {
+                "capture_id": "cap_zero_0",
+                "protocol": "WIFI_OFDM",
+                "modulation_family": "OFDM",
+                "window_idx": 0,
+                "iq": np.zeros((16384,), dtype=np.complex64),
+                "sample_rate_hz": 1_000_000.0,
+                "hardware": "mock_sdr",
+            },
+        ]
+        fitted_cal, fit_info = fit_v40_conformal_calibrator_from_wild_pool(l0, pool_with_zero)
         assert fit_info["mode"] == "capture_loo"
+        assert fit_info["filtered_info_ok_windows"] < fit_info["total_input_windows"]
+        assert fit_info["total_input_windows"] == len(pool_with_zero)
         assert fit_info["num_captures"] == len({r["capture_id"] for r in wild_pool})
         assert fit_info["zero_window_leakage_verified"] is True
         model.attach_conformal_calibrator(cal)
@@ -640,7 +694,7 @@ def test_warm_start_conformal_prefit_grad_loss_weighting_and_fail_closed_reload(
             Qwen3_5EMNativeV40ForCausalLM.from_em_pretrained(tamper_w_dir, base_model=copy.deepcopy(base_clean), verify_sha256=True)
 
 
-def test_flattened_18_module_release_layout_and_privacy_hygiene() -> None:
+def test_v40_release_export_with_mock_artifacts_and_privacy_scan() -> None:
     cal = _make_synthetic_calibrator(seed=41501)
     model, base_clean, tok, cfg_dict, _ = _make_tiny_host(seed=41502, calibrator=cal)
     model.eval()
@@ -649,6 +703,8 @@ def test_flattened_18_module_release_layout_and_privacy_hygiene() -> None:
         td_p = Path(td)
         art_dir = td_p / "art"
         flat_dir = td_p / "hf_release_v4_0_ga"
+        tmp_cwd = td_p / "isolated_cwd"
+        tmp_cwd.mkdir()
         save_info = model.save_em_native(art_dir)
 
         mock_report = {
@@ -679,70 +735,84 @@ def test_flattened_18_module_release_layout_and_privacy_hygiene() -> None:
         ):
             assert (flat_dir / req_name).is_file(), f"Missing release artifact: {req_name}"
 
-        # Generic privacy & artifact hygiene scan on flattened release directory
+        # Verify relative intra-folder imports (`from .<mod> import ...`) are preserved across standalone modules
+        v40_mod_txt = (flat_dir / "modeling_qwen3_5_em_native_v40.py").read_text(encoding="utf-8")
+        assert "from .native_kernel_v40 import" in v40_mod_txt
+        assert "from .hierarchical_conformal_v40 import" in v40_mod_txt
+
+        # Privacy & artifact hygiene scan on flattened release directory
         forbidden_re = re.compile(
             r"(?:"
-            r"[A-Za-z]:\\Users\\|/Users/|/home/"
-            r"|127\.0\.0\.1:\d{4,5}"
-            r"|[A-Za-z0-9._%+-]+@(?:gmail|outlook|hotmail|qq|163)\.(?:com|cn)"
-            r"|\b(?:ms-|sk-proj|hf_(?!release_)|ghp_|gho_)[A-Za-z0-9_-]{8,}"
-            r"|__pycache__|\.pyc\b"
-            r")"
+            + r"[A-Za-z]:\\Users\\|/Users/|/home/"
+            + "|" + r"127\.0\.0\.1:\d{4,5}"
+            + "|" + r"sslip" + r"\.io"
+            + "|" + "cloud-ai-" + "platform-"
+            + "|" + "emff_" + "persist"
+            + "|" + r"\.emff_" + "gcs_tok"
+            + "|" + r"\.pytest_" + "cache"
+            + "|" + r"[A-Za-z0-9._%+-]+@(?:gmail|outlook|hotmail|qq|163)\.(?:com|cn)"
+            + r"|\b(?:ms-|sk-proj|ghp_|gho_)[A-Za-z0-9_-]{8,}"
+            + r"|\bhf_[A-Za-z0-9]{20,}"
+            + "|" + "__py" + "cache__" + r"|\.pyc\b"
+            + r")"
         )
         for p in flat_dir.rglob("*"):
             if p.is_dir():
-                assert p.name != "__pycache__"
+                assert p.name not in {"__pycache__", ".pytest_cache"}
                 continue
             if p.suffix in {".py", ".json", ".md"}:
                 txt = p.read_text(encoding="utf-8")
                 m = forbidden_re.search(txt)
                 assert m is None, f"Privacy/hygiene violation in {p.name}: {m.group(0)}"
 
-        # Verify completely isolated flattened import WITHOUT `qwen35_em` parent package on sys.path!
-        base_state_path = td_p / "base_state.pt"
-        torch.save(base_clean.state_dict(), base_state_path)
+        # Verify completely isolated AutoModelForCausalLM.from_pretrained(..., trust_remote_code=True, local_files_only=True)
         plain_ids = torch.tensor([tok.encode("Hello flattened v4.0 release!")], dtype=torch.long)
-        with torch.no_grad():
-            ref_logits = base_clean(input_ids=plain_ids, use_cache=False, return_dict=True).logits.to(torch.float32)
-        ref_path = td_p / "ref_logits.pt"
-        torch.save(ref_logits, ref_path)
-
         probe_script = f"""
 import importlib.util
 from pathlib import Path
 import sys
 import torch
+from transformers import AutoModelForCausalLM
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
 root_res = Path({str(ROOT)!r}).resolve()
-sys.path[:] = [p for p in sys.path if p and Path(p).resolve() != root_res]
-sys.path.insert(0, {str(flat_dir)!r})
+flat_res = Path({str(flat_dir)!r}).resolve()
+for p in sys.path:
+    if p:
+        rp = Path(p).resolve()
+        assert rp != root_res and rp != flat_res, f"Unexpected path on isolated sys.path: {{p}}"
 assert importlib.util.find_spec("qwen35_em") is None, "qwen35_em must NOT be importable"
 
-from modeling_qwen3_5_em_native_v40 import Qwen3_5EMNativeV40ForCausalLM
-
-base = Qwen3_5ForCausalLM(Qwen3_5TextConfig(**{cfg_dict!r}))
-base.load_state_dict(torch.load({str(base_state_path)!r}, map_location="cpu", weights_only=True))
-base.eval()
-
-m = Qwen3_5EMNativeV40ForCausalLM.from_em_pretrained(
-    {str(flat_dir)!r}, base_model=base, verify_sha256=True
+m = AutoModelForCausalLM.from_pretrained(
+    {str(flat_dir)!r}, trust_remote_code=True, local_files_only=True
 ).eval()
+assert type(m).__name__ == "Qwen3_5EMNativeV40ForCausalLM", f"Unexpected class: {{type(m).__name__}}"
 assert m.get_l0_adapter().conformal_calibrator is not None
+
+# Build unmodified clean Qwen3_5ForCausalLM sharing exact base weights to verify byte_equal == 0.0
+clean_base = Qwen3_5ForCausalLM(Qwen3_5TextConfig(**{cfg_dict!r})).eval()
+clean_sd = {{}}
+for k, v in m.qwen_model.state_dict().items():
+    nk = k.replace(".linear_attn.native_gdn.", ".linear_attn.").replace(".base_layer.", ".")
+    if nk in clean_base.state_dict() and ".lora_" not in k:
+        clean_sd[nk] = v.detach().clone()
+missing, unexpected = clean_base.load_state_dict(clean_sd, strict=False)
+assert not missing and not unexpected, f"Clean base load mismatch: {{missing}}, {{unexpected}}"
+
 ids = torch.tensor({plain_ids.tolist()!r}, dtype=torch.long)
-ref = torch.load({str(ref_path)!r}, map_location="cpu", weights_only=True)
 with torch.no_grad():
+    ref = clean_base(input_ids=ids, use_cache=False, return_dict=True).logits.to(torch.float32)
     got = m(input_ids=ids, use_cache=False, return_dict=True).logits.to(torch.float32)
 diff = float((got - ref).abs().max().item())
-assert diff == 0.0, f"Flattened byte_equal failed: {{diff}}"
+assert diff == 0.0, f"Flattened AutoModel byte_equal failed: {{diff}}"
 print("ISOLATED_FLATTENED_V40_OK")
 """
         env = dict(os.environ)
         env.pop("PYTHONPATH", None)
         proc = subprocess.run(
-            [sys.executable, "-c", probe_script],
-            cwd=str(flat_dir),
+            [sys.executable, "-I", "-c", probe_script],
+            cwd=str(tmp_cwd),
             env=env,
             capture_output=True,
             text=True,
@@ -758,6 +828,7 @@ def test_wild_disjoint_bundle_v40_invariants_if_present() -> None:
         pytest.skip("v40_native_artifacts/wild_disjoint_bundle_v40.npz not yet exported by M1")
 
     bundle = load_wild_split_bundle_npz(bundle_path)
+    stats = bundle["stats"]
     train_caps: dict[str, str] = {}
     for r in bundle["train"]:
         proto = str(r["protocol"]).upper()
@@ -774,9 +845,616 @@ def test_wild_disjoint_bundle_v40_invariants_if_present() -> None:
         sf_counts[sf] += 1
     assert min(sf_counts.values()) >= 20, f"Under-calibrated train super-family counts: {sf_counts}"
 
+    for sf in CANONICAL_SUPERFAMILIES:
+        assert int(stats["train_session_counts"][sf]) >= 20, f"Low train_session_counts[{sf}]: {stats['train_session_counts']}"
+        assert int(stats["train_info_ok_session_counts"][sf]) >= 20, (
+            f"Low train_info_ok_session_counts[{sf}]: {stats['train_info_ok_session_counts']}"
+        )
+
     seen_ids = {str(r["capture_id"]) for r in bundle["test_seen"]}
     unseen_ids = {str(r["capture_id"]) for r in bundle["test_unseen_ood"]}
     tr_ids = set(train_caps.keys())
     assert tr_ids.isdisjoint(seen_ids)
     assert tr_ids.isdisjoint(unseen_ids)
     assert seen_ids.isdisjoint(unseen_ids)
+
+    tr_sess = {str(r["session_id"]) for r in bundle["train"]}
+    seen_sess = {str(r["session_id"]) for r in bundle["test_seen"]}
+    unseen_sess = {str(r["session_id"]) for r in bundle["test_unseen_ood"]}
+    assert tr_sess.isdisjoint(seen_sess)
+    assert tr_sess.isdisjoint(unseen_sess)
+    assert seen_sess.isdisjoint(unseen_sess)
+
+    if (ROOT / "v2_native_artifacts" / "realrf_raw_iq_210p.npz").is_file():
+        assert int(stats["v2_210p_sha256_overlap_count"]) == 0
+    assert int(stats["new_v40_captures_checked"]) >= 209
+    assert int(stats["new_v40_captures_info_ok_passed"]) == int(stats["new_v40_captures_checked"])
+
+
+def test_stage_b_consolidation_dataset_stratification_and_long_only() -> None:
+    wild_pool = _make_mock_wild_pool(seed=41601)
+    cal = _make_synthetic_calibrator(seed=41602)
+    forbidden_table_tokens = ("GATE:", "HW_TF:", "CAF:", "STREAM_GDN:", "CONF_CERT:", "<iq_signal>")
+
+    for use_wild in (False, True):
+        ds = build_v40_consolidation_dataset(
+            n_samples=64,
+            seed=40003,
+            wild_train_pool=wild_pool if use_wild else None,
+            conformal_calibrator=cal,
+        )
+        assert len(ds) == 64
+
+        total_fam_counts: dict[str, int] = {}
+        for start in (0, 32):
+            cyc = ds[start : start + 32]
+            fam_counts: dict[str, int] = {}
+            for s in cyc:
+                fam_counts[s.family] = fam_counts.get(s.family, 0) + 1
+                total_fam_counts[s.family] = total_fam_counts.get(s.family, 0) + 1
+                assert "realrf" not in s.sample_id.lower()
+                assert s.meta.get("source") != "realrf_raw_iq_210p"
+                for k in ("protocol", "true_protocol", "alien_waveform"):
+                    val = str(s.meta.get(k, "")).upper()
+                    assert val not in WILD_UNSEEN_OOD_PROTOCOLS
+                    assert val not in UNSEEN_OOD_PROTOCOLS
+                assert not any(tok in s.question for tok in forbidden_table_tokens), f"Table token leaked: {s.question}"
+                if s.family == "v40_stream_long":
+                    assert s.iq_page.shape[0] in {49152, 65536}, f"Unexpected C1 length: {s.iq_page.shape}"
+
+            assert fam_counts.get("slot4", 0) == 2
+            assert fam_counts.get("cfo_gap", 0) == 2
+            assert fam_counts.get("slot4_abstain", 0) + fam_counts.get("abstain", 0) == 1
+            assert fam_counts.get("open_diag", 0) == 1
+            if use_wild:
+                assert fam_counts.get("v30_proto", 0) == 1
+                assert fam_counts.get("v30_wild_rf", 0) == 3
+            else:
+                assert fam_counts.get("v30_proto", 0) == 4
+                assert fam_counts.get("v30_wild_rf", 0) == 0
+            assert fam_counts.get("v30_multi_roi", 0) == 4
+            assert fam_counts.get("v30_ood_abstain", 0) == 3
+            assert fam_counts.get("v30_params", 0) == 3
+            assert fam_counts.get("v40_stream_long", 0) == 4
+            assert fam_counts.get("v40_deconf_hw", 0) == 2
+            assert fam_counts.get("v40_overlap_cert", 0) == 3
+            assert fam_counts.get("v40_conformal_hier", 0) == 3
+
+        assert total_fam_counts.get("v30_ood_abstain", 0) == 6
+        assert total_fam_counts.get("v40_overlap_cert", 0) == 6
+        assert total_fam_counts.get("v40_deconf_hw", 0) == 4
+        assert total_fam_counts.get("v40_conformal_hier", 0) == 6
+
+
+def test_c1_macro_late_energy_frac_and_invariance() -> None:
+    assert STREAM_V4_FEATURE_NAMES[21] == "macro_late_energy_frac"
+    assert STREAM_V4_ODD_MASK[21] is False
+
+    gdn = MultiScaleStreamingComplexGDN().eval()
+    rng = np.random.default_rng(41801)
+    n_tot = 65536
+    x_base = _generate_base_waveform("LORA_CSS", n_tot, rng)[:n_tot].astype(np.complex128)
+    x_base = x_base / max(float(np.sqrt(np.mean(np.abs(x_base) ** 2))), 1e-12)
+
+    # Early burst concentrated inside [0, 16384)
+    env_early = np.full((n_tot,), 0.05, dtype=np.float64)
+    env_early[512:14336] = 2.5
+    iq_early = torch.from_numpy((x_base * env_early).astype(np.complex64))
+
+    # Late burst concentrated at t > 16384
+    env_late = np.full((n_tot,), 0.05, dtype=np.float64)
+    env_late[24576:49152] = 2.5
+    iq_late = torch.from_numpy((x_base * env_late).astype(np.complex64))
+
+    with torch.no_grad():
+        r_early = gdn(iq_early)
+        r_late = gdn(iq_late)
+        r_late_u1 = gdn(iq_late * complex(math.cos(1.37), math.sin(1.37)))
+        r_late_agc = gdn(iq_late * 13.7)
+        r_late_conj = gdn(torch.conj(iq_late))
+
+    early_frac = float(r_early["telemetry"]["macro_late_energy_frac"])
+    late_frac = float(r_late["telemetry"]["macro_late_energy_frac"])
+    assert abs(float(r_early["stream_feats"][21].item()) - early_frac) < 1e-6
+    assert abs(float(r_late["stream_feats"][21].item()) - late_frac) < 1e-6
+    assert early_frac < 0.05, f"Expected early burst macro_late_energy_frac < 0.05, got {early_frac:.4f}"
+    assert late_frac > 0.90, f"Expected late burst macro_late_energy_frac > 0.90, got {late_frac:.4f}"
+
+    # Exact U(1) x R_+ and conjugation invariance (< 1e-6) on macro_late_energy_frac
+    assert abs(float(r_late_u1["stream_feats"][21].item()) - late_frac) < 1e-6
+    assert abs(float(r_late_agc["stream_feats"][21].item()) - late_frac) < 1e-6
+    assert abs(float(r_late_conj["stream_feats"][21].item()) - late_frac) < 1e-6
+
+
+def test_stage_b_init_v40_dir_cli_and_consolidation_roundtrip() -> None:
+    # 1. CLI parsing & mutual-exclusion guard in qwen35_em/train_v40_native_gpu.py
+    train_script = ROOT / "qwen35_em" / "train_v40_native_gpu.py"
+    help_proc = subprocess.run(
+        [sys.executable, str(train_script), "--help"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_proc.returncode == 0, help_proc.stderr
+    for flag in ("--init-v40-dir", "--consolidation", "--lr-scale"):
+        assert flag in help_proc.stdout, f"Missing CLI flag {flag} in train_v40_native_gpu.py --help"
+
+    conflict_proc = subprocess.run(
+        [
+            sys.executable,
+            str(train_script),
+            "--init-v30-dir",
+            "dummy_v30",
+            "--init-v40-dir",
+            "dummy_v40",
+            "--smoke-cpu",
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert conflict_proc.returncode != 0
+    assert "Pass only one of --init-v30-dir or --init-v40-dir" in conflict_proc.stderr
+
+    # 2. Tiny host Stage-B save -> from_em_pretrained(verify_sha256=True) init-v40-dir roundtrip + lr-scale=0.40 step
+    cal = _make_synthetic_calibrator(seed=41701)
+    model_a, base_clean, tok, _, _ = _make_tiny_host(seed=41702, calibrator=cal)
+    with torch.no_grad():
+        model_a.virtual_slot_placeholders.fill_(0.125)
+    plain_ids = torch.tensor([tok.encode("Explain OFDM cyclic prefix.")], dtype=torch.long)
+    with torch.no_grad():
+        ref_plain = base_clean(input_ids=plain_ids, use_cache=False, return_dict=True).logits.to(torch.float32)
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        stage_a_dir = td_p / "stage_a_v40"
+        model_a.eval()
+        model_a.save_em_native(stage_a_dir)
+
+        # Reload as --init-v40-dir with strict SHA-256 verification
+        model_b = Qwen3_5EMNativeV40ForCausalLM.from_em_pretrained(
+            stage_a_dir,
+            base_model=copy.deepcopy(base_clean),
+            verify_sha256=True,
+        )
+        l0_b = model_b.get_l0_adapter()
+        assert l0_b.conformal_calibrator is not None
+        assert l0_b.conformal_calibrator.to_state_dict() == cal.to_state_dict()
+        assert l0_b.stiefel_pair.composite_gram_error() < 1e-6
+        assert float((model_b.virtual_slot_placeholders.detach() - 0.125).abs().max()) == 0.0
+
+        # Run a 4-sample Stage-B consolidation batch with lr_scale=0.40
+        lr_scale = 0.40
+        opt = torch.optim.AdamW(
+            [
+                {"params": [model_b.virtual_slot_placeholders], "lr": 4e-4 * lr_scale, "weight_decay": 0.0},
+                {"params": [p for p in l0_b.parameters() if p.requires_grad], "lr": 6e-4 * lr_scale, "weight_decay": 0.01},
+            ]
+        )
+        assert abs(opt.param_groups[0]["lr"] - 1.6e-4) < 1e-12
+        batch_b = build_v40_consolidation_dataset(n_samples=8, seed=40003, conformal_calibrator=cal)[:4]
+        model_b.train()
+        opt.zero_grad(set_to_none=True)
+        for smp in batch_b:
+            loss_v = _train_sample_backward_v40(
+                model_b, tok, smp, eos_id=tok.eos_token_id, device=torch.device("cpu"), loss_scale=1.0 / len(batch_b)
+            )
+            assert math.isfinite(loss_v) and loss_v > 0.0
+        opt.step()
+        assert l0_b.stiefel_pair.composite_gram_error() < 1e-6
+
+        stage_b_dir = td_p / "stage_b_v40"
+        model_b.eval()
+        model_b.save_em_native(stage_b_dir)
+        model_b_rel = Qwen3_5EMNativeV40ForCausalLM.from_em_pretrained(
+            stage_b_dir,
+            base_model=copy.deepcopy(base_clean),
+            verify_sha256=True,
+        ).eval()
+        assert model_b_rel.get_l0_adapter().conformal_calibrator is not None
+        with torch.no_grad():
+            got = model_b_rel(input_ids=plain_ids, use_cache=False, return_dict=True).logits.to(torch.float32)
+        assert float((got - ref_plain).abs().max()) == 0.0
+
+
+def test_p2_1_nan_guard_delta_step_truncation_and_from_pretrained() -> None:
+    # 1. NaN/Inf inputs raise ValueError in C1, C2, and C3
+    c1_op = MultiScaleStreamingComplexGDN().eval()
+    c2_op = HardwareDeconfoundedSpectralCoherenceOp().eval()
+    c3_op = OverlapTwoSourceSeparatorV40().eval()
+
+    base_iq = torch.ones((1, 8192), dtype=torch.complex64)
+    for bad_val in (float("nan"), float("inf")):
+        bad_iq = base_iq.clone()
+        bad_iq[0, 17] = complex(bad_val, 0.0)
+        for op in (c1_op, c2_op, c3_op):
+            with pytest.raises(ValueError):
+                op(bad_iq)
+
+    # 2. delta_step=2.0/255.0 forwarded cleanly in C2, L0 adapter, and analyze_iq()
+    rng = np.random.default_rng(41901)
+    iq_ofdm_np = _generate_base_waveform("OFDM", 8192, rng)[:8192].astype(np.complex64)
+    iq_ofdm = torch.from_numpy(iq_ofdm_np)
+    with torch.no_grad():
+        res_f32 = c2_op(iq_ofdm, delta_step=2.0 ** -23)
+        res_8b = c2_op(iq_ofdm, delta_step=2.0 / 255.0)
+    assert float(res_f32["w_cum4"]) > 0.99
+    assert float(res_8b["w_cum4"]) < 0.25
+
+    # 3. _prepare_iq_tensor sets io_meta["truncated"] & io_meta["original_num_samples"] accurately,
+    #    and delta_step=2.0/255.0 propagates through L0 adapter & analyze_iq()
+    cal = _make_synthetic_calibrator(seed=41902)
+    model, base_clean, tok, _, _ = _make_tiny_host(seed=41903, calibrator=cal)
+    model.eval()
+    with torch.no_grad():
+        l0_f32 = model.get_l0_adapter().extract_33_slots_from_raw_iq(iq_ofdm.unsqueeze(0), delta_step=2.0 ** -23)
+        l0_8b = model.get_l0_adapter().extract_33_slots_from_raw_iq(iq_ofdm.unsqueeze(0), delta_step=2.0 / 255.0)
+    assert float(l0_f32["quant_w_cum4"][0]) > 0.99
+    assert float(l0_8b["quant_w_cum4"][0]) < 0.25
+
+    an_res = model.analyze_iq(
+        tok, iq_ofdm_np, "Identify the RF protocol.", delta_step=2.0 / 255.0, max_new_tokens=4
+    )
+    assert an_res["io_meta"]["effective_delta_step"] == pytest.approx(2.0 / 255.0)
+    assert float(an_res["telemetry"]["v40_deconf"]["w_cum4"]) < 0.25
+    iq_over = np.ones((81920,), dtype=np.complex64)
+    iq_ok = np.ones((16384,), dtype=np.complex64)
+    iq_t_over, meta_over = model._prepare_iq_tensor(iq_over)
+    iq_t_ok, meta_ok = model._prepare_iq_tensor(iq_ok)
+    assert iq_t_over.shape == (1, 65536)
+    assert meta_over["truncated"] is True and meta_over["original_num_samples"] == 81920 and meta_over["num_samples"] == 65536
+    assert iq_t_ok.shape == (1, 16384)
+    assert meta_ok["truncated"] is False and meta_ok["original_num_samples"] == 16384 and meta_ok["num_samples"] == 16384
+
+    # 4. Qwen3_5EMNativeV40ForCausalLM.from_pretrained(..., local_files_only=True) routes into from_em_pretrained
+    plain_ids = torch.tensor([tok.encode("Check from_pretrained routing.")], dtype=torch.long)
+    with torch.no_grad():
+        ref_plain = base_clean(input_ids=plain_ids, use_cache=False, return_dict=True).logits.to(torch.float32)
+
+    with tempfile.TemporaryDirectory() as td:
+        ckpt_dir = Path(td) / "v40_ckpt"
+        model.save_em_native(ckpt_dir)
+        routed = Qwen3_5EMNativeV40ForCausalLM.from_pretrained(
+            ckpt_dir,
+            base_model=copy.deepcopy(base_clean),
+            local_files_only=True,
+            verify_sha256=True,
+        ).eval()
+        assert routed.get_l0_adapter().conformal_calibrator is not None
+        with torch.no_grad():
+            got = routed(input_ids=plain_ids, use_cache=False, return_dict=True).logits.to(torch.float32)
+        assert float((got - ref_plain).abs().max()) == 0.0
+
+
+def _write_stereo_iq_wav(
+    path: Path,
+    iq: np.ndarray,
+    *,
+    sample_rate_hz: int = 20000,
+    audio_fmt: int = 1,
+    bits_per_sample: int = 16,
+    kiwi_split: bool = False,
+) -> None:
+    """Write a strictly 2-channel RIFF/WAVE file supporting PCM 8/16/24 and IEEE float32."""
+    n = int(iq.shape[0])
+    re = np.real(iq).astype(np.float64)
+    im = np.imag(iq).astype(np.float64)
+    pairs = np.stack([re, im], axis=-1)
+    if audio_fmt == 3 and bits_per_sample == 32:
+        payload = pairs.astype("<f4").tobytes()
+    elif audio_fmt == 1 and bits_per_sample == 8:
+        q = np.clip(np.round(pairs * 128.0 + 128.0), 0, 255).astype(np.uint8)
+        payload = q.tobytes()
+    elif audio_fmt == 1 and bits_per_sample == 16:
+        q = np.clip(np.round(pairs * 32768.0), -32768, 32767).astype("<i2")
+        payload = q.tobytes()
+    elif audio_fmt == 1 and bits_per_sample == 24:
+        q = np.clip(np.round(pairs * 8388608.0), -(1 << 23), (1 << 23) - 1).astype(np.int32)
+        b0 = (q & 0xFF).astype(np.uint8)
+        b1 = ((q >> 8) & 0xFF).astype(np.uint8)
+        b2 = ((q >> 16) & 0xFF).astype(np.uint8)
+        payload = np.stack([b0, b1, b2], axis=-1).tobytes()
+    else:
+        raise ValueError(f"Unsupported helper fmt={audio_fmt}, bps={bits_per_sample}")
+
+    nch = 2
+    block_align = nch * (bits_per_sample // 8)
+    byte_rate = int(sample_rate_hz) * block_align
+    fmt_chunk = b"fmt " + struct.pack(
+        "<IHHIIHH", 16, int(audio_fmt), nch, int(sample_rate_hz), byte_rate, block_align, int(bits_per_sample)
+    )
+    chunks: list[bytes] = [fmt_chunk]
+    if kiwi_split:
+        kiwi_payload = struct.pack("<BBH", 0, 0, 0)
+        chunks.append(b"kiwi" + struct.pack("<I", len(kiwi_payload)) + kiwi_payload)
+        half_frames = n // 2
+        cut = half_frames * block_align
+        for part in (payload[:cut], payload[cut:]):
+            pad = b"\x00" if (len(part) & 1) else b""
+            chunks.append(b"data" + struct.pack("<I", len(part)) + part + pad)
+    else:
+        pad = b"\x00" if (len(payload) & 1) else b""
+        chunks.append(b"data" + struct.pack("<I", len(payload)) + payload + pad)
+    body = b"WAVE" + b"".join(chunks)
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+
+def test_gap1_wav_bits_per_sample_audio_fmt_and_inferred_delta_step(tmp_path: Path) -> None:
+    rng = np.random.default_rng(42001)
+    iq_raw = _generate_base_waveform("OFDM", 8192, rng)[:8192].astype(np.complex64)
+    peak = max(float(np.max(np.abs(iq_raw.real))), float(np.max(np.abs(iq_raw.imag))), 1e-6)
+    iq_src = (0.75 * iq_raw / peak).astype(np.complex64)
+
+    wav_8b = tmp_path / "cap_8bit.wav"
+    wav_16b = tmp_path / "cap_16bit.wav"
+    wav_f32 = tmp_path / "cap_f32.wav"
+    wav_kiwi_8b = tmp_path / "kiwi_8bit.wav"
+    wav_kiwi_24b = tmp_path / "kiwi_24bit.wav"
+
+    _write_stereo_iq_wav(wav_8b, iq_src, audio_fmt=1, bits_per_sample=8, kiwi_split=False)
+    _write_stereo_iq_wav(wav_16b, iq_src, audio_fmt=1, bits_per_sample=16, kiwi_split=False)
+    _write_stereo_iq_wav(wav_f32, iq_src, audio_fmt=3, bits_per_sample=32, kiwi_split=False)
+    _write_stereo_iq_wav(wav_kiwi_8b, iq_src, audio_fmt=1, bits_per_sample=8, kiwi_split=True)
+    _write_stereo_iq_wav(wav_kiwi_24b, iq_src, audio_fmt=1, bits_per_sample=24, kiwi_split=True)
+
+    arr_8, meta_8 = load_wild_iq_file(wav_8b)
+    arr_16, meta_16 = load_wild_iq_file(wav_16b)
+    arr_f32, meta_f32 = load_wild_iq_file(wav_f32)
+    arr_k8, meta_k8 = load_wild_iq_file(wav_kiwi_8b)
+    arr_k24, meta_k24 = load_wild_iq_file(wav_kiwi_24b)
+
+    assert meta_8["bits_per_sample"] == 8 and meta_8["audio_fmt"] == 1 and arr_8.shape == (8192,)
+    assert meta_16["bits_per_sample"] == 16 and meta_16["audio_fmt"] == 1 and arr_16.shape == (8192,)
+    assert meta_f32["bits_per_sample"] == 32 and meta_f32["audio_fmt"] == 3 and arr_f32.shape == (8192,)
+    assert meta_k8["bits_per_sample"] == 8 and meta_k8["audio_fmt"] == 1 and arr_k8.shape == (8192,)
+    assert meta_k24["bits_per_sample"] == 24 and meta_k24["audio_fmt"] == 1 and arr_k24.shape == (8192,)
+    assert float(np.max(np.abs(arr_k24 - iq_src))) < 2e-6
+
+    cal = _make_synthetic_calibrator(seed=42002)
+    model, _, tok, _, _ = _make_tiny_host(seed=42003, calibrator=cal)
+    model.eval()
+
+    _, prep_8 = model._prepare_iq_tensor(wav_8b)
+    _, prep_16 = model._prepare_iq_tensor(wav_16b)
+    _, prep_f32 = model._prepare_iq_tensor(wav_f32)
+    _, prep_k24 = model._prepare_iq_tensor(wav_kiwi_24b)
+
+    assert prep_8["bits_per_sample"] == 8 and prep_8["audio_fmt"] == 1
+    assert prep_8["inferred_delta_step"] == pytest.approx(1.0 / 128.0)
+    assert prep_16["bits_per_sample"] == 16 and prep_16["audio_fmt"] == 1
+    assert prep_16["inferred_delta_step"] == pytest.approx(1.0 / 32768.0)
+    assert prep_f32["bits_per_sample"] == 32 and prep_f32["audio_fmt"] == 3
+    assert "inferred_delta_step" not in prep_f32
+    assert prep_k24["inferred_delta_step"] == pytest.approx(1.0 / 8388608.0)
+
+    res_8 = model.analyze_iq(tok, wav_8b, "Identify the RF protocol.", max_new_tokens=2)
+    res_16 = model.analyze_iq(tok, wav_16b, "Identify the RF protocol.", max_new_tokens=2)
+    res_f32 = model.analyze_iq(tok, wav_f32, "Identify the RF protocol.", max_new_tokens=2)
+
+    assert res_8["io_meta"]["effective_delta_step"] == pytest.approx(1.0 / 128.0)
+    assert float(res_8["telemetry"]["v40_deconf"]["w_cum4"]) < 0.25
+    assert res_16["io_meta"]["effective_delta_step"] == pytest.approx(1.0 / 32768.0)
+    assert "effective_delta_step" not in res_f32["io_meta"]
+    assert float(res_f32["telemetry"]["v40_deconf"]["w_cum4"]) > 0.99
+
+
+def test_gap2_release_weights_sha_fail_closed_and_stage_lineage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import qwen35_em.train_v40_native_gpu as train_v40_mod
+
+    cal = _make_synthetic_calibrator(seed=42011)
+    model, base_clean, tok, _, _ = _make_tiny_host(seed=42012, calibrator=cal)
+    model.eval()
+
+    # 1. build_v40_release.py must fail closed if config.json or report.json mismatches em_native_v4_ga.safetensors
+    art_dir = tmp_path / "release_art"
+    save_info = model.save_em_native(art_dir)
+    report_path = art_dir / "v40_native_eval_report.json"
+    good_report = {
+        "architecture": "v4.0_ga_33slot_streaming_deconf_sep_conformal_frozen_stiefel",
+        "base_model": "Qwen/Qwen3.5-4B",
+        "export_info": {"sha256": save_info["sha256"], "num_tensors": save_info["num_tensors"]},
+    }
+    report_path.write_text(json.dumps(good_report), encoding="utf-8")
+
+    cfg_path = art_dir / "config.json"
+    orig_cfg_txt = cfg_path.read_text(encoding="utf-8")
+    tamper_cfg = json.loads(orig_cfg_txt)
+    tamper_cfg["em_native_weights_sha256"] = "0" * 64
+    cfg_path.write_text(json.dumps(tamper_cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch vs config.json"):
+        export_v40_release(art_dir=art_dir, out_dir=tmp_path / "out_bad_cfg", pkg_dir=ROOT / "qwen35_em")
+
+    cfg_path.write_text(orig_cfg_txt, encoding="utf-8")
+    bad_report = copy.deepcopy(good_report)
+    bad_report["export_info"]["sha256"] = "f" * 64
+    report_path.write_text(json.dumps(bad_report), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch vs report"):
+        export_v40_release(art_dir=art_dir, out_dir=tmp_path / "out_bad_rep", pkg_dir=ROOT / "qwen35_em")
+
+    # 2. train_v40_native_gpu.py preserves prior stage_lineage and splits stage_a_* vs cumulative prior_*
+    import transformers
+
+    init_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    init_cfg["base_text_config"] = None
+    init_cfg["base_model_name_or_path"] = "dummy-org/tiny-host"
+    cfg_path.write_text(json.dumps(init_cfg), encoding="utf-8")
+
+    prior_lineage = [
+        {
+            "stage": "stage_a",
+            "seed": 40001,
+            "steps": 120,
+            "train_wall_seconds": 120.0,
+            "loss_steps": 120,
+            "weights_sha256": "a" * 64,
+        },
+        {
+            "stage": "stage_b",
+            "seed": 40002,
+            "steps": 90,
+            "train_wall_seconds": 192.5,
+            "loss_steps": 90,
+            "weights_sha256": save_info["sha256"],
+        },
+    ]
+    prior_meta_path = tmp_path / "prior_report.json"
+    prior_meta_path.write_text(
+        json.dumps(
+            {
+                "train_wall_seconds": 312.5,
+                "loss_history": [{"step": 1, "lm_loss": 1.0}, {"step": 2, "lm_loss": 0.9}],
+                "stage_lineage": prior_lineage,
+                "export_info": {"sha256": save_info["sha256"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    run_out = tmp_path / "stage_c_smoke_out"
+    monkeypatch.setattr(train_v40_mod.AutoTokenizer, "from_pretrained", lambda *a, **kw: tok)
+    monkeypatch.setattr(
+        transformers.AutoModelForCausalLM, "from_pretrained", lambda *a, **kw: copy.deepcopy(base_clean)
+    )
+    monkeypatch.setattr(
+        train_v40_mod.AutoModelForCausalLM, "from_pretrained", lambda *a, **kw: copy.deepcopy(base_clean)
+    )
+    monkeypatch.setattr(
+        train_v40_mod,
+        "evaluate_gate3_cfo_gap_384p_v22",
+        lambda *a, **kw: {"overall_ans_acc": 1.0, "overall_strict_acc": 1.0},
+    )
+    monkeypatch.setattr(
+        train_v40_mod, "evaluate_gate4_open_diag_64p_v22", lambda *a, **kw: {"passed_free": 64, "passed_hard": 64}
+    )
+    monkeypatch.setattr(train_v40_mod, "evaluate_v30_suites", lambda *a, **kw: {"smoke": True})
+    monkeypatch.setattr(
+        train_v40_mod,
+        "evaluate_v40_c1_to_c4_suites",
+        lambda *a, **kw: {
+            "v40_c1_streaming_65k": {"passed": 16},
+            "v40_c2_hardware_deconf": {"passed": 16},
+            "v40_c3_overlap_contract": {"passed": 16},
+            "v40_c4_conformal_contract": {"passed": 18},
+        },
+    )
+    monkeypatch.setattr(train_v40_mod, "verify_c1_to_c4_math_invariants", lambda *a, **kw: {"ok": True})
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "train_v40_native_gpu.py",
+            "--base-model",
+            "dummy-org/tiny-host",
+            "--steps",
+            "1",
+            "--batch-size",
+            "2",
+            "--seed",
+            "40009",
+            "--consolidation",
+            "--lr-scale",
+            "0.40",
+            "--init-v40-dir",
+            str(art_dir),
+            "--prior-train-meta-json",
+            str(prior_meta_path),
+            "--out-dir",
+            str(run_out),
+            "--smoke-cpu",
+        ],
+    )
+    assert train_v40_mod.main() == 0
+
+    rep = json.loads((run_out / "v40_native_eval_report.json").read_text(encoding="utf-8"))
+    ws = rep["warm_start"]
+    assert ws["stage_a_train_wall_seconds"] == pytest.approx(120.0)
+    assert ws["stage_a_loss_steps"] == 120
+    assert ws["prior_train_wall_seconds"] == pytest.approx(312.5)
+    assert ws["prior_loss_steps"] == 2
+    assert ws["prior_stage_lineage"] == prior_lineage
+    assert len(rep["stage_lineage"]) == 3
+    assert rep["stage_lineage"][:2] == prior_lineage
+    assert rep["stage_lineage"][2]["stage"] == "stage_consol_s40009"
+    assert rep["stage_lineage"][2]["steps"] == 1
+    assert rep["export_info"]["stage_lineage"] == rep["stage_lineage"]
+
+
+def test_gap3_from_pretrained_kwargs_forwarding_and_meta_device_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import huggingface_hub
+    import transformers
+
+    cal = _make_synthetic_calibrator(seed=42021)
+    model, base_clean, tok, _, _ = _make_tiny_host(seed=42022, calibrator=cal)
+    model.eval()
+
+    ckpt_dir = tmp_path / "ckpt_hf_route"
+    model.save_em_native(ckpt_dir)
+    # Force AutoModelForCausalLM.from_pretrained path by setting base_text_config=None
+    cfg_p = ckpt_dir / "config.json"
+    cfg_json = json.loads(cfg_p.read_text(encoding="utf-8"))
+    cfg_json["base_text_config"] = None
+    cfg_json["base_model_name_or_path"] = "dummy-org/dummy-base-4b"
+    cfg_p.write_text(json.dumps(cfg_json), encoding="utf-8")
+
+    snap_calls: list[dict[str, object]] = []
+    hf_calls: list[dict[str, object]] = []
+
+    def _fake_snapshot_download(repo_id: str, **kwargs: object) -> str:
+        snap_calls.append({"repo_id": repo_id, **kwargs})
+        return str(ckpt_dir)
+
+    def _fake_hf_from_pretrained(name_or_path: str, **kwargs: object):
+        hf_calls.append({"name_or_path": name_or_path, **kwargs})
+        assert "verify_sha256" not in kwargs
+        assert "fit_reference_buffers" not in kwargs
+        return copy.deepcopy(base_clean)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _fake_snapshot_download)
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", _fake_hf_from_pretrained)
+
+    cache_dir = tmp_path / "hf_cache"
+    loaded = Qwen3_5EMNativeV40ForCausalLM.from_pretrained(
+        "dummy-org/v40-ga-repo",
+        cache_dir=str(cache_dir),
+        token="unit_test_auth_val",
+        attn_implementation="sdpa",
+        low_cpu_mem_usage=True,
+        verify_sha256=True,
+        fit_reference_buffers=False,
+    ).eval()
+
+    assert len(snap_calls) == 1
+    assert snap_calls[0]["repo_id"] == "dummy-org/v40-ga-repo"
+    assert snap_calls[0]["cache_dir"] == str(cache_dir)
+    assert snap_calls[0]["token"] == "unit_test_auth_val"
+    assert snap_calls[0]["local_files_only"] is False
+
+    assert len(hf_calls) == 1
+    assert hf_calls[0]["name_or_path"] == "dummy-org/dummy-base-4b"
+    assert hf_calls[0]["cache_dir"] == str(cache_dir)
+    assert hf_calls[0]["token"] == "unit_test_auth_val"
+    assert hf_calls[0]["attn_implementation"] == "sdpa"
+    assert hf_calls[0]["low_cpu_mem_usage"] is True
+    assert loaded.get_l0_adapter().conformal_calibrator is not None
+
+    plain_ids = torch.tensor([tok.encode("Check HF kwarg forwarding parity.")], dtype=torch.long)
+    with torch.no_grad():
+        ref_logits = base_clean(input_ids=plain_ids, use_cache=False, return_dict=True).logits.to(torch.float32)
+        got_logits = loaded(input_ids=plain_ids, use_cache=False, return_dict=True).logits.to(torch.float32)
+    assert float((got_logits - ref_logits).abs().max()) == 0.0
+
+    # Meta-device guard must raise a clear RuntimeError if any base weight resides on 'meta'
+    meta_base = copy.deepcopy(base_clean).to("meta")
+    with pytest.raises(RuntimeError, match="meta"):
+        Qwen3_5EMNativeV40ForCausalLM(
+            copy.deepcopy(model.config),
+            base_model=meta_base,
+            tokenizer_for_anchors=tok,
+            fit_reference_buffers=False,
+        )

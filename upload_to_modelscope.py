@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import shutil
 
 
 def main() -> int:
@@ -54,11 +55,25 @@ def main() -> int:
     except Exception as exc:
         print(f"CREATE_REPO_NOTE (may already exist): {exc}", flush=True)
 
-    api.upload_folder(
-        repo_id=args.repo_id,
-        folder_path=str(folder),
-        commit_message=f"Upload {folder.name}",
-    )
+    ms_cache = folder / ".ms_upload_cache"
+    if ms_cache.exists():
+        shutil.rmtree(ms_cache)
+    try:
+        api.upload_folder(
+            repo_id=args.repo_id,
+            folder_path=str(folder),
+            commit_message=f"Upload {folder.name}",
+            ignore_patterns=[".ms_upload_cache", ".ms_upload_cache/*", "**/__pycache__/*"],
+        )
+    except TypeError:
+        api.upload_folder(
+            repo_id=args.repo_id,
+            folder_path=str(folder),
+            commit_message=f"Upload {folder.name}",
+        )
+    finally:
+        if ms_cache.exists():
+            shutil.rmtree(ms_cache)
     print(f"UPLOADED_MODELSCOPE_OK: https://modelscope.cn/models/{args.repo_id}", flush=True)
     return 0
 

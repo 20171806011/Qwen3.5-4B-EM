@@ -21,7 +21,7 @@ import math
 import os
 from pathlib import Path
 import struct
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -96,6 +96,7 @@ except ImportError:  # pragma: no cover - standalone fallback
             return "MULTI_EMITTER"
         return key
 
+ALL_WILD_SUPERFAMILIES: frozenset[str] = frozenset(MOD_TO_SUPERFAMILY.values())
 ENV_WILD_RF_CACHE: str = "QWEN35_EM_WILD_RF_CACHE"
 DEFAULT_USER_AGENT: str = "Qwen35-EM-WildRF-Survey/1.0 (+https://github.com/QwenLM)"
 MIN_VALID_RMS: float = 1e-6
@@ -1405,6 +1406,191 @@ _V40_EXPANSION_SOURCES: tuple[WildRFCaptureSpec, ...] = (
     ),
 )
 
+_IDLAB_GHENT_DL = "https://cloud.ilabt.imec.be/index.php/s/qrJCWgzQaGPfHPr/download"
+_CAPTURE_LTE_RAW = "https://raw.githubusercontent.com/marcinnoga75/capture_LTE/master/230_MladaBoleslav"
+_ONAIR_SDR_DATA = "https://raw.githubusercontent.com/adswill/OnAir-SDR/main/tests/data"
+
+
+def _ao_wav_spec(
+    capture_id: str,
+    protocol: str,
+    modulation_family: str,
+    item: str,
+    filename: str,
+    sample_rate_hz: float | None,
+    center_freq_hz: float | None,
+    hardware: str,
+    description: str,
+    *,
+    is_wideband: bool = False,
+) -> WildRFCaptureSpec:
+    return WildRFCaptureSpec(
+        capture_id=capture_id,
+        protocol=protocol,
+        modulation_family=modulation_family,
+        source_name=f"Archive.org ({item})",
+        source_url=f"https://archive.org/download/{item}/{urllib.parse.quote(filename)}",
+        meta_url=None,
+        license="Public-Archive",
+        datatype="wav_iq",
+        sample_rate_hz=sample_rate_hz,
+        center_freq_hz=center_freq_hz,
+        hardware=hardware,
+        is_wideband_multi_emitter=is_wideband,
+        max_download_bytes=2 * 1024 * 1024,
+        description=description,
+    )
+
+
+def _idlab_ghent_spec(
+    capture_id: str,
+    protocol: str,
+    loc: str,
+    filename: str,
+    sample_rate_hz: float,
+    center_freq_hz: float,
+    description: str,
+) -> WildRFCaptureSpec:
+    return WildRFCaptureSpec(
+        capture_id=capture_id,
+        protocol=protocol,
+        modulation_family="OFDM",
+        source_name=f"IDLab Ghent ({loc})",
+        source_url=f"{_IDLAB_GHENT_DL}?path={urllib.parse.quote('/' + loc)}&files={urllib.parse.quote(filename)}",
+        meta_url=None,
+        license="IDLab-UGent-Research",
+        datatype="ci16_le",
+        sample_rate_hz=sample_rate_hz,
+        center_freq_hz=center_freq_hz,
+        hardware="USRP SDR (Ghent Urban Testbed)",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=2 * 1024 * 1024,
+        description=description,
+    )
+
+
+_V40_SESSION_EXPANSION_SOURCES: tuple[WildRFCaptureSpec, ...] = (
+    # --- FM_WBFM (+19 independent cities/dates -> FM_ANALOG sessions >= 24) ---
+    _ao_wav_spec("fm_wbfm_ao_innsbruck_102m9", "FM_WBFM", "WBFM", "SDR-Recordings-Innsbruck", "FM - Innsbruck - High - 23-May-2025 200600.317 102.900MHz.wav", 10_000_000.0, 102_900_000.0, "SDRplay RSPdx (RF64 IQ)", "Innsbruck 102.9 MHz broadcast FM IQ (2025-05-23)"),
+    _ao_wav_spec("fm_wbfm_ao_kufstein_102m9", "FM_WBFM", "WBFM", "fm-kufstein-high-22-may-2025-203100.002-102.900-mhz", "FM - Kufstein - High - 22-May-2025 203100.002 102.900MHz.wav", 10_000_000.0, 102_900_000.0, "SDRplay RSPdx (RF64 IQ)", "Kufstein 102.9 MHz broadcast FM IQ (2025-05-22)"),
+    _ao_wav_spec("fm_wbfm_ao_schwangau_92m9", "FM_WBFM", "WBFM", "fm-schwangau-high-28-may-2025-201249.657-102.900-mhz", "FM - Schwangau- High - 28-May-2025 193532.964 92.900MHz.wav", 10_000_000.0, 92_900_000.0, "SDRplay RSPdx (RF64 IQ)", "Schwangau 92.9 MHz broadcast FM IQ (2025-05-28)"),
+    _ao_wav_spec("fm_wbfm_ao_berchtesgaden_102m9", "FM_WBFM", "WBFM", "fm-berchtesgaden-low-21-may-2025-182652.141-92.900-mhz", "FM - Berchtesgaden - High - 21-May-2025 184222.945 102.900MHz.wav", 10_000_000.0, 102_900_000.0, "SDRplay RSPdx (RF64 IQ)", "Berchtesgaden 102.9 MHz broadcast FM IQ (2025-05-21)"),
+    _ao_wav_spec("fm_wbfm_ao_angostura_102m5", "FM_WBFM", "WBFM", "Spectrum-Recording-Angostura-SD", "29-Sep-2026 023317.359 102.500MHz.wav", 10_000_000.0, 102_500_000.0, "SDRplay RSPdx (RF64 IQ)", "Angostura SD 102.5 MHz broadcast FM IQ (2026-09-29)"),
+    _ao_wav_spec("fm_wbfm_ao_houghton_104m0", "FM_WBFM", "WBFM", "Houghton-SDR-Recordings", "FM - Houghton - High - 27-Feb-2026 220800.010 104.000MHz.wav", 10_000_000.0, 104_000_000.0, "SDRplay RSPdx (RF64 IQ)", "Houghton MI 104.0 MHz broadcast FM IQ (2026-02-27)"),
+    _ao_wav_spec("fm_wbfm_ao_chadron_104m0", "FM_WBFM", "WBFM", "kg0e-chadron-ne-am-fm-2026-09", "FM - Chadron - High - 30-Sep-2026 021134.098 104.000MHz.wav", 10_000_000.0, 104_000_000.0, "SDRplay RSPdx (RF64 IQ)", "Chadron NE 104.0 MHz broadcast FM IQ (2026-09-30)"),
+    _ao_wav_spec("fm_wbfm_ao_whiterock_91m5", "FM_WBFM", "WBFM", "kg0e-white-rock-sd-fm-2026-09", "27-Sep-2026 024146.576 91.500MHz.wav", 10_000_000.0, 91_500_000.0, "SDRplay RSPdx (RF64 IQ)", "White Rock SD 91.5 MHz broadcast FM IQ (2026-09-27)"),
+    _ao_wav_spec("fm_wbfm_ao_albuquerque_104m0", "FM_WBFM", "WBFM", "kg0e-albuquerque-nm-sdr-recordings", "FM - Albuqurque - High - 06-Oct-2026 031143.558 104.000MHz.wav", 10_000_000.0, 104_000_000.0, "SDRplay RSPdx (RF64 IQ)", "Albuquerque NM 104.0 MHz broadcast FM IQ (2026-10-06)"),
+    _ao_wav_spec("fm_wbfm_ao_badlands_104m0", "FM_WBFM", "WBFM", "kg0e-badlands-sd-am-fm-2026-09", "FM - Badlands - High - 28-Sep-2026 040716.546 104.000MHz.wav", 10_000_000.0, 104_000_000.0, "SDRplay RSPdx (RF64 IQ)", "Badlands SD 104.0 MHz broadcast FM IQ (2026-09-28)"),
+    _ao_wav_spec("fm_wbfm_ao_guernsey_104m0", "FM_WBFM", "WBFM", "kg0e-guernsey-wy-spectrum-recordings", "FM - Guernsey - High - 01-Oct-2026 031143.456 104.000MHz.wav", 10_000_000.0, 104_000_000.0, "SDRplay RSPdx (RF64 IQ)", "Guernsey WY 104.0 MHz broadcast FM IQ (2026-10-01)"),
+    _ao_wav_spec("fm_wbfm_ao_paloduro_104m0", "FM_WBFM", "WBFM", "kg0e-palo-duro-tx-sdr-recordings", "FM - Palo Duro - High - 11-Oct-2026 021202.151 104.000MHz.wav", 10_000_000.0, 104_000_000.0, "SDRplay RSPdx (RF64 IQ)", "Palo Duro TX 104.0 MHz broadcast FM IQ (2026-10-11)"),
+    _ao_wav_spec("fm_wbfm_ao_pueblo_91m5", "FM_WBFM", "WBFM", "kg0e-pueblo-co-sdr-recordings", "02-Oct-2026 021500.003 91.500MHz.wav", 10_000_000.0, 91_500_000.0, "SDRplay RSPdx (RF64 IQ)", "Pueblo CO 91.5 MHz broadcast FM IQ (2026-10-02)"),
+    WildRFCaptureSpec(
+        capture_id="fm_wbfm_lichfield_98m5",
+        protocol="FM_WBFM",
+        modulation_family="WBFM",
+        source_name="Lichfield-Radio-Observatory (GitHub)",
+        source_url="https://raw.githubusercontent.com/Lichfield-Radio-Observatory/FM-IQ-Spectrum-Analyser/main/Test_IQ_file/SDRSharp_20261128_210000Z_98500000Hz_IQ.wav",
+        meta_url=None,
+        license="GPL-3.0",
+        datatype="wav_iq",
+        sample_rate_hz=250_000.0,
+        center_freq_hz=98_500_000.0,
+        hardware="Airspy / SDR# IQ WAV",
+        is_wideband_multi_emitter=False,
+        max_download_bytes=2 * 1024 * 1024,
+        description="Lichfield UK 98.5 MHz broadcast FM IQ WAV (2026-11-28)",
+    ),
+    _ao_wav_spec("fm_wbfm_ao_106m3_20181002", "FM_WBFM", "WBFM", "SDRSharp20181002041216Z106300000HzIQ", "SDRSharp_20181002_041216Z_106300000Hz_IQ.wav", 2_400_000.0, 106_300_000.0, "RTL-SDR / SDR# IQ WAV", "106.3 MHz broadcast FM IQ WAV (2018-10-02)"),
+    _ao_wav_spec("fm_wbfm_ao_26m56_20190524", "FM_WBFM", "FM", "SDRSharp20190524080526Z26561491HzIQ", "SDRSharp_20190524_080526Z_26561491Hz_IQ.wav", 2_400_000.0, 26_561_491.0, "RTL-SDR / SDR# IQ WAV", "26.56 MHz analog FM IQ WAV (2019-05-24)"),
+    _ao_wav_spec("fm_wbfm_ao_iss_437m8_20261206", "FM_WBFM", "FM", "sdr-20261206-163803-z-437800000-hz-rf-iss", "SDR_20261206_163803Z_437800000Hz_RF_ISS.wav", 250_000.0, 437_800_000.0, "SDR IQ WAV", "437.8 MHz ISS FM repeater downlink IQ WAV (2026-12-06)"),
+    _ao_wav_spec("fm_wbfm_ao_145m4_20201004", "FM_WBFM", "FM", "sdrsharp-20201004-025552-z-145449912-hz-iq", "SDRSharp_20201004_030007Z_145449912Hz_IQ.wav", 1_024_000.0, 145_449_912.0, "SDR# IQ WAV", "145.45 MHz VHF FM pass IQ WAV (2020-10-04)"),
+    _ao_wav_spec("fm_wbfm_ao_146m0_20201007", "FM_WBFM", "FM", "sdrsharp-20201007-003629-z-146055104-hz-iq", "SDRSharp_20201007_003629Z_146055104Hz_IQ.wav", 1_024_000.0, 146_055_104.0, "SDR# IQ WAV", "146.05 MHz VHF FM pass IQ WAV (2020-10-07)"),
+
+    # --- AM_BROADCAST (+9 independent city/date analog AM IQ WAVs -> FM_ANALOG +9, total 33) ---
+    _ao_wav_spec("am_bc_bbc_r4_198k_20260630", "AM_BROADCAST", "AM", "sdrconnect-iq-20260630-115735-198000-hz", "SDRconnect_IQ_20260630_115735_198000HZ.wav", 125_000.0, 198_000.0, "SDRplay SDRconnect IQ WAV", "BBC Radio 4 198 kHz LW AM broadcast IQ (2026-06-30)"),
+    _ao_wav_spec("am_bc_state_college_1000k_20181013", "AM_BROADCAST", "AM", "1000KHz1500UTCStateCollegePAUSA101318", "1000 kHz 1500 UTC State College PA USA 10-13-18.wav", 1_999_000.0, 1_000_000.0, "Perseus SDR IQ WAV", "State College PA 1000 kHz MW AM broadcast IQ (2018-10-13)"),
+    _ao_wav_spec("am_bc_wendell_nc_20181001", "AM_BROADCAST", "AM", "20181001005600", "2018-10-01 00'56'00.WAV", 2_000_000.0, 1_000_000.0, "Perseus SDR IQ WAV", "Wendell NC MW/LW AM broadcast IQ (2018-10-01)"),
+    _ao_wav_spec("am_bc_outerbanks_nc_20180706", "AM_BROADCAST", "AM", "20180706005600", "2018-07-06 00'56'00.WAV", 2_000_000.0, 1_000_000.0, "Perseus SDR IQ WAV", "Outer Banks NC MW/LW AM broadcast IQ (2018-07-06)"),
+    _ao_wav_spec("am_bc_waikoloa_hi_20200204", "AM_BROADCAST", "AM", "sdruno20200204165429z1125khz", "SDRuno_20200204_165429Z_1125kHz.wav", 1_250_000.0, 1_125_000.0, "SDRplay SDRuno IQ WAV", "Waikoloa Beach HI 1125 kHz MW AM IQ (2020-02-04)"),
+    _ao_wav_spec("am_bc_hugo_mn_20201210", "AM_BROADCAST", "AM", "am-daytime-hugo-sdruno-20201210-201148-z-1125k-hz", "AM Daytime - Hugo SDRuno_20201210_201148Z_1125kHz.wav", 1_250_000.0, 1_125_000.0, "SDRplay SDRuno IQ WAV", "Hugo MN 1125 kHz daytime MW AM IQ (2020-12-10)"),
+    _ao_wav_spec("am_bc_ao_834k_20191119", "AM_BROADCAST", "AM", "sdrsharp20191119005904z834000hziq", "SDRSharp_20191119_005904Z_834000Hz_IQ.wav", 768_000.0, 834_000.0, "SDR# IQ WAV", "834 kHz MW AM bandscan IQ WAV (2019-11-19)"),
+    _ao_wav_spec("am_bc_ao_1056k_20150511", "AM_BROADCAST", "AM", "MWBandscan-2100-2015-05-11", "SDRSharp_20150511_205710Z_1056kHz_IQ.wav", 1_536_000.0, 1_056_000.0, "SDR# IQ WAV", "1056 kHz MW AM bandscan IQ WAV (2015-05-11)"),
+    _ao_wav_spec("am_bc_zion_pa_20181124", "AM_BROADCAST", "AM", "0551UTC112418000", "0551 UTC 11-24-18_000.wav", 2_000_000.0, 1_000_000.0, "Perseus SDR IQ WAV", "Zion PA MW AM broadcast IQ (2018-11-24)"),
+
+    # --- CW_HF_WAV (+30 independent stations/cities/dates -> MULTI_EMITTER sessions >= 32) ---
+    WildRFCaptureSpec("cw_hf_wav_n6gn_z5715673", "CW_HF_WAV", "MULTI_EMITTER", "Zenodo (5715673)", "https://zenodo.org/api/records/5715673/files/20211115T190749Z_15000000_N6GNrm_iq.wav/content", "CC-BY-4.0", "wav_iq", 20_249.0, 15_000_000.0, "KiwiSDR N6GN", True, 2 * 1024 * 1024, description="KiwiSDR N6GN 15 MHz wideband HF IQ (2021-11-15)"),
+    WildRFCaptureSpec("cw_hf_wav_wwvh_z8122284", "CW_HF_WAV", "MULTI_EMITTER", "Zenodo (8122284)", "https://zenodo.org/api/records/8122284/files/20230624T004751Z_5000000_WWVH_short_antenna_iq.wav/content", "CC-BY-4.0", "wav_iq", 20_250.0, 5_000_000.0, "KiwiSDR WWVH Hawaii", True, 2 * 1024 * 1024, description="KiwiSDR WWVH 5 MHz wideband HF IQ (2023-06-24)"),
+    WildRFCaptureSpec("cw_hf_wav_w3oa_z846927", "CW_HF_WAV", "MULTI_EMITTER", "Zenodo (846927)", "https://zenodo.org/api/records/846927/files/W3OA_wideband_13995_14177kHz_20170821_181500UT.wav/content", "CC-BY-4.0", "wav_iq", 192_000.0, 14_086_000.0, "W3OA Wideband SDR", True, 2 * 1024 * 1024, description="W3OA 20m wideband HF IQ (2017-08-21)"),
+    WildRFCaptureSpec("cw_hf_wav_k5jbt_z846933", "CW_HF_WAV", "MULTI_EMITTER", "Zenodo (846933)", "https://zenodo.org/api/records/846933/files/K5JBT_wideband_14005_14101kHz_20170821_182001UT.wav/content", "CC-BY-4.0", "wav_iq", 96_000.0, 14_053_000.0, "K5JBT Wideband SDR", True, 2 * 1024 * 1024, description="K5JBT 20m wideband HF IQ (2017-08-21)"),
+    _zenodo_sigmf_v40_spec("cw_hf_wav_ea4gpz_z5773779", "CW_HF_WAV", "MULTI_EMITTER", 5773779, "ea4gpz_eclipse_festival_9996kHz_2021-12-08T12%3A57%3A25.366730", "ci16_le", 25_000.0, 9_996_000.0, "EA4GPZ HF SDR (Spain)", 2 * 1024 * 1024, "EA4GPZ Spain 9996 kHz wideband HF IQ (2021-12-08)"),
+    WildRFCaptureSpec("cw_hf_wav_kf4fic_z846442", "CW_HF_WAV", "MULTI_EMITTER", "Zenodo (846442)", "https://zenodo.org/api/records/846442/files/KF4FIC_wideband_7000_7300kHz_20170821_1807UT.wav/content", "CC-BY-4.0", "wav_iq", 96_000.0, 7_150_000.0, "KF4FIC Wideband SDR", True, 2 * 1024 * 1024, description="KF4FIC 40m wideband HF IQ (2017-08-21)"),
+    WildRFCaptureSpec("cw_hf_wav_n2gz_z999025", "CW_HF_WAV", "MULTI_EMITTER", "Zenodo (999025)", "https://zenodo.org/api/records/999025/files/N2GZ_wideband_14000_14192kHz_201708_1907UT.wav/content", "CC-BY-4.0", "wav_iq", 192_000.0, 14_096_000.0, "N2GZ Wideband SDR", True, 2 * 1024 * 1024, description="N2GZ FN41bk 20m wideband HF IQ (2017-08-21)"),
+    WildRFCaptureSpec("cw_hf_wav_wspr12_z25399715", "CW_HF_WAV", "MULTI_EMITTER", "Zenodo (25399715)", "https://zenodo.org/api/records/25399715/files/12-Dec-2026%20063000.033%207.0401MHz.wav/content", "CC-BY-4.0", "wav_iq", 25_000.0, 7_040_100.0, "WSPR HF SDR", True, 2 * 1024 * 1024, description="40m WSPR-band multi-emitter IQ (2026-12-12)"),
+    WildRFCaptureSpec("cw_hf_wav_wspr17_z25399715", "CW_HF_WAV", "MULTI_EMITTER", "Zenodo (25399715)", "https://zenodo.org/api/records/25399715/files/17-Dec-2026%20063000.027%207.040MHz.wav/content", "CC-BY-4.0", "wav_iq", 25_000.0, 7_040_000.0, "WSPR HF SDR", True, 2 * 1024 * 1024, description="40m WSPR-band multi-emitter IQ (2026-12-17)"),
+    _ao_wav_spec("cw_hf_wav_ao_rac_winter", "CW_HF_WAV", "MULTI_EMITTER", "rac-winter-contest-14225khz-2020-12-19-1752-utc", "RAC Winter Contest 14225khz 2020-12-19 1752 UTC.wav", 250_000.0, 14_225_000.0, "SDR IQ WAV", "RAC Winter Contest 14.225 MHz wideband HF IQ (2020-12-19)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_ao_field_day", "CW_HF_WAV", "MULTI_EMITTER", "first-10-minutes-of-field-day-2021-2021-06-26-14175khz-sdruno", "First 10 Minutes of Field Day 2021 - 2021-06-26 - 14175khz - SDRuno.wav", 388_888.0, 14_175_000.0, "SDRplay SDRuno IQ WAV", "ARRL Field Day 14.175 MHz wideband HF IQ (2021-06-26)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_ao_tucson_49m", "CW_HF_WAV", "MULTI_EMITTER", "49-m-broadcast-band-tuscon-az-13-apr-2021-042740.056-5.500-mhz", "49M Broadcast Band - Tuscon AZ - 13-Apr-2021 042740.056 5.500MHz.wav", 10_000_000.0, 5_500_000.0, "SDRplay RSPdx (RF64 IQ)", "Tucson AZ 10 MHz shortwave wideband IQ (2021-04-13)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_ao_fishlake_31m", "CW_HF_WAV", "MULTI_EMITTER", "31-m-broadcast-band-9.639-mhz-2020-12-22-2218-utc-fish-lake-part-1", "31M Broadcast Band - 9.639Mhz - 2020-12-22 2218UTC - Fish Lake Part 1.wav", 1_000_000.0, 9_639_000.0, "SDR IQ WAV", "Fish Lake 31m shortwave wideband IQ (2020-12-22)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_ao_perseus_eclipse", "CW_HF_WAV", "MULTI_EMITTER", "SolarEclipseDataCollectionProject", "perseus-eclipse_000.wav", 2_000_000.0, 1_000_000.0, "Perseus SDR IQ WAV", "Perseus Solar Eclipse wideband HF/MW IQ", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_ao_9m85_20171024", "CW_HF_WAV", "MULTI_EMITTER", "SDRSharp20171024021945Z9856346HzIQ", "SDRSharp_20171024_021945Z_9856346Hz_IQ.wav", 2_400_000.0, 9_856_346.0, "RTL-SDR / SDR# IQ WAV", "9.85 MHz 31m shortwave wideband IQ (2017-10-24)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_ao_chu_20260611", "CW_HF_WAV", "MULTI_EMITTER", "CHU-Canada-14mhz-20260611-015500", "20260611_015500.wav", 16_000.0, 14_670_000.0, "HF SDR IQ WAV", "CHU Canada 14.670 MHz HF IQ (2026-06-11)", is_wideband=True),
+    WildRFCaptureSpec("cw_hf_wav_onair_multitone", "CW_HF_WAV", "MULTI_EMITTER", "adswill/OnAir-SDR", f"{_ONAIR_SDR_DATA}/multitone/owner_multitone_8k_s8.raw", "GPL-3.0", "ci8", 8_000.0, 14_100_000.0, "HF SDR RX", True, 512 * 1024, description="HF multi-tone multi-emitter off-air IQ"),
+    _ao_wav_spec("cw_hf_wav_kg0e_cavalier", "CW_HF_WAV", "MULTI_EMITTER", "am-night-icelandic-sp-high-23-jun-2024-045500.018-1.344-mhz", "AM - Night - Icelandic SP - High - 23-Jun-2024 045500.018 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Icelandic SP ND wideband MW IQ (2024-06-23)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_redcliff", "CW_HF_WAV", "MULTI_EMITTER", "am-night-medicine-hat-low-02-oct-2022-045450.011-0.510-mhz", "AM Night - Medicine Hat - High - 02-Oct-2022 035450.001 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Red Cliff AB wideband MW IQ (2022-10-02)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_grinnell", "CW_HF_WAV", "MULTI_EMITTER", "am-night-grinnell-ia-low-11-jul-2025-025532.537-0.510-mhz", "AM Night - Grinnell, IA - High - 11-Jul-2025 035528.093 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Grinnell IA wideband MW IQ (2025-07-11)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_brandon", "CW_HF_WAV", "MULTI_EMITTER", "am-night-brandon-low-03-oct-2022-035450.005-0.510-mhz", "AM Night - Brandon - High - 03-Oct-2022 025450.010 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Brandon MB wideband MW IQ (2022-10-03)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_cramer", "CW_HF_WAV", "MULTI_EMITTER", "am-night-cramer-high-09-sep-2023-095500.012-1.344-mhz", "AM Night - Cramer - High - 09-Sep-2023 095500.012 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Cramer MN wideband MW IQ (2023-09-09)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_blackhills", "CW_HF_WAV", "MULTI_EMITTER", "am-night-black-hills-low-23-sep-2022-015521.244-0.510-mhz", "AM Night - Black Hills - High 23-Sep-2022 025450.012 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Custer SD wideband MW IQ (2022-09-23)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_ortonville", "CW_HF_WAV", "MULTI_EMITTER", "am-night-ortonville-mn-09-oct-2021-025500.040-0.900-mhz", "AM - Night - Ortonville MN - 09-Oct-2021 025500.040 0.900MHz.wav", 2_000_000.0, 900_000.0, "SDRplay RSPdx (RF64 IQ)", "Ortonville MN wideband MW IQ (2021-10-09)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_glacier", "CW_HF_WAV", "MULTI_EMITTER", "am-night-glacier-low-26-sep-2022-035450.004-0.510-mhz", "AM Night - Glacier - High - 27-Sep-2022 035450.011 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Glacier MT wideband MW IQ (2022-09-27)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_clearlake", "CW_HF_WAV", "MULTI_EMITTER", "ndb-clear-lake-ia-16-jan-2022-001037.443-0.292-mhz", "NDB - Clear Lake IA - 16-Jan-2022 001037.443 0.292MHz.wav", 912_000.0, 292_000.0, "SDRplay RSPdx (RF64 IQ)", "Clear Lake IA NDB/LW wideband IQ (2022-01-16)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_muskego", "CW_HF_WAV", "MULTI_EMITTER", "am-night-muskego-low-01-sep-2024-025450.018-0.510-mhz", "AM Night - Muskego - High - 01-Sep-2024 035450.003 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Muskego WI wideband MW IQ (2024-09-01)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_sidnaw", "CW_HF_WAV", "MULTI_EMITTER", "am-night-sidnaw-mi-16-oct-2021-025458.889-0.935-mhz", "AM - Night - Sidnaw MI - 16-Oct-2021 025458.889 0.935MHz.wav", 2_000_000.0, 935_000.0, "SDRplay RSPdx (RF64 IQ)", "Sidnaw MI wideband MW IQ (2021-10-16)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_teton", "CW_HF_WAV", "MULTI_EMITTER", "am-night-teton-high-24-sep-2022-035450.033-1.344-mhz", "AM Night - Teton - High 24-Sep-2022 035450.033 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Grand Teton WY wideband MW IQ (2022-09-24)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_banff", "CW_HF_WAV", "MULTI_EMITTER", "am-night-banff-low-29-sep-2022-035450.003-0.510-mhz", "AM Night - Banff - High - 29-Sep-2022 045450.019 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Banff AB wideband MW IQ (2022-09-29)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_cabo", "CW_HF_WAV", "MULTI_EMITTER", "am-night-cabo-low-23-feb-2025-045500.006-0.510-mhz", "AM Night - Cabo - High - 23-Feb-2025 055500.007 1.344MHz.wav", 912_000.0, 1_344_000.0, "SDRplay RSPdx (RF64 IQ)", "Cabo San Lucas MX wideband MW IQ (2025-02-23)", is_wideband=True),
+    _ao_wav_spec("cw_hf_wav_kg0e_grantsburg", "CW_HF_WAV", "MULTI_EMITTER", "grantsburg-am-04-jan-2022-225602.015-1.360-mhz", "Grantsburg AM 04-Jan-2022 215600.541 0.880MHz.wav", 912_000.0, 880_000.0, "SDRplay RSPdx (RF64 IQ)", "Grantsburg WI wideband MW IQ (2022-01-04)", is_wideband=True),
+
+    # --- OFDM (+25 real-hardware captures across IDLab 6 Ghent neighborhoods, capture_LTE, LTE-Cell-Scanner, open5G_rx, OcuSync) ---
+    _idlab_ghent_spec("dvbt_ofdm_idlab_gentbrugge", "DVBT_OFDM", "gentbrugge", "dvbt_g30_gentbrugge_f482MHz_r1.bin", 1_000_000.0, 482_000_000.0, "Ghent Gentbrugge real-world 482 MHz DVB-T OFDM IQ"),
+    _idlab_ghent_spec("lte_ofdm_idlab_gentbrugge", "LTE_OFDM", "gentbrugge", "lte_g30_gentbrugge_f806MHz_r1.bin", 1_000_000.0, 806_000_000.0, "Ghent Gentbrugge real-world 806 MHz LTE OFDM IQ"),
+    _idlab_ghent_spec("wifi_ofdm_idlab_gentbrugge", "WIFI_OFDM", "gentbrugge", "wf10Msps_g76_gentbrugge_f5240MHz_r1.bin", 10_000_000.0, 5_240_000_000.0, "Ghent Gentbrugge real-world 5.24 GHz Wi-Fi OFDM IQ"),
+    _idlab_ghent_spec("dvbt_ofdm_idlab_igent", "DVBT_OFDM", "igent", "dvbt_g30_igent_f482MHz_r1.bin", 1_000_000.0, 482_000_000.0, "Ghent iGent real-world 482 MHz DVB-T OFDM IQ"),
+    _idlab_ghent_spec("lte_ofdm_idlab_igent", "LTE_OFDM", "igent", "lte10Msps_g0_igent_f806MHz_r1.bin", 10_000_000.0, 806_000_000.0, "Ghent iGent real-world 806 MHz LTE OFDM IQ"),
+    _idlab_ghent_spec("wifi_ofdm_idlab_igent", "WIFI_OFDM", "igent", "wf_g30_igent_f2412MHz_r1.bin", 1_000_000.0, 2_412_000_000.0, "Ghent iGent real-world 2.412 GHz Wi-Fi OFDM IQ"),
+    _idlab_ghent_spec("dvbt_ofdm_idlab_merelbeke", "DVBT_OFDM", "merelbeke", "dvbt10Msps_g30_merelbeke_f482MHz_r1.bin", 10_000_000.0, 482_000_000.0, "Ghent Merelbeke real-world 482 MHz DVB-T OFDM IQ"),
+    _idlab_ghent_spec("lte_ofdm_idlab_merelbeke", "LTE_OFDM", "merelbeke", "lte10Msps_g30_merelbeke_f806MHz_r1.bin", 10_000_000.0, 806_000_000.0, "Ghent Merelbeke real-world 806 MHz LTE OFDM IQ"),
+    _idlab_ghent_spec("wifi_ofdm_idlab_merelbeke", "WIFI_OFDM", "merelbeke", "wf10Msps_g30_merelbeke_f5180MHz_r1.bin", 10_000_000.0, 5_180_000_000.0, "Ghent Merelbeke real-world 5.18 GHz Wi-Fi OFDM IQ"),
+    _idlab_ghent_spec("dvbt_ofdm_idlab_rabot", "DVBT_OFDM", "rabot", "dvbt10Msps_g30_rabot_f482MHz_r1.bin", 10_000_000.0, 482_000_000.0, "Ghent Rabot real-world 482 MHz DVB-T OFDM IQ"),
+    _idlab_ghent_spec("lte_ofdm_idlab_rabot", "LTE_OFDM", "rabot", "lte10Msps_g30_rabot_f806MHz_r1.bin", 10_000_000.0, 806_000_000.0, "Ghent Rabot real-world 806 MHz LTE OFDM IQ"),
+    _idlab_ghent_spec("wifi_ofdm_idlab_rabot", "WIFI_OFDM", "rabot", "wf10Msps_g30_rabot_f5240MHz_r1.bin", 10_000_000.0, 5_240_000_000.0, "Ghent Rabot real-world 5.24 GHz Wi-Fi OFDM IQ"),
+    _idlab_ghent_spec("dvbt_ofdm_idlab_reep", "DVBT_OFDM", "reep", "dvbt10Msps_g30_reep_f482MHz_r1.bin", 10_000_000.0, 482_000_000.0, "Ghent Reep real-world 482 MHz DVB-T OFDM IQ"),
+    _idlab_ghent_spec("lte_ofdm_idlab_reep", "LTE_OFDM", "reep", "lte10Msps_g30_reep_f806MHz_r1.bin", 10_000_000.0, 806_000_000.0, "Ghent Reep real-world 806 MHz LTE OFDM IQ"),
+    _idlab_ghent_spec("wifi_ofdm_idlab_reep", "WIFI_OFDM", "reep", "wf10Msps_g76_reep_f5240MHz_r1.bin", 10_000_000.0, 5_240_000_000.0, "Ghent Reep real-world 5.24 GHz Wi-Fi OFDM IQ"),
+    _idlab_ghent_spec("dvbt_ofdm_idlab_uz", "DVBT_OFDM", "uz", "dvbt10Msps_g30_uz_f482MHz_r1.bin", 10_000_000.0, 482_000_000.0, "Ghent UZ real-world 482 MHz DVB-T OFDM IQ"),
+    _idlab_ghent_spec("lte_ofdm_idlab_uz", "LTE_OFDM", "uz", "lte10Msps_g30_uz_f806MHz_r1.bin", 10_000_000.0, 806_000_000.0, "Ghent UZ real-world 806 MHz LTE OFDM IQ"),
+    _idlab_ghent_spec("wifi_ofdm_idlab_uz", "WIFI_OFDM", "uz", "wf10Msps_g30_uz_f5240MHz_r1.bin", 10_000_000.0, 5_240_000_000.0, "Ghent UZ real-world 5.24 GHz Wi-Fi OFDM IQ"),
+    WildRFCaptureSpec("lte_ofdm_capturelte_tmobile_796m", "LTE_OFDM", "OFDM", "marcinnoga75/capture_LTE", f"{_CAPTURE_LTE_RAW}/20180214_2200_a15cm_TmobileCZ_L800_796M.bin", "MIT", "cu8", 1_920_000.0, 796_000_000.0, "RTL-SDR CellSearch", False, 2 * 1024 * 1024, description="Mlada Boleslav T-Mobile CZ 796 MHz LTE B20 IQ"),
+    WildRFCaptureSpec("lte_ofdm_capturelte_o2_806m", "LTE_OFDM", "OFDM", "marcinnoga75/capture_LTE", f"{_CAPTURE_LTE_RAW}/20180214_2202_a15cm_O2CZ_L800_806M.bin", "MIT", "cu8", 1_920_000.0, 806_000_000.0, "RTL-SDR CellSearch", False, 2 * 1024 * 1024, description="Mlada Boleslav O2 CZ 806 MHz LTE B20 IQ"),
+    WildRFCaptureSpec("lte_ofdm_capturelte_vodafone_816m", "LTE_OFDM", "OFDM", "marcinnoga75/capture_LTE", f"{_CAPTURE_LTE_RAW}/20180214_2203_a15cm_VodafoneCZ_L800_816M.bin", "MIT", "cu8", 1_920_000.0, 816_000_000.0, "RTL-SDR CellSearch", False, 2 * 1024 * 1024, description="Mlada Boleslav Vodafone CZ 816 MHz LTE B20 IQ"),
+    WildRFCaptureSpec("lte_ofdm_cell_scanner_1815", "LTE_OFDM", "OFDM", "JiaoXianjun/LTE-Cell-Scanner", "https://raw.githubusercontent.com/JiaoXianjun/LTE-Cell-Scanner/master/regression_test_signal_file/f1815.3_s19.2_bw20_0.08s_hackrf-1.bin", "GPL-2.0", "ci8", 19_200_000.0, 1_815_300_000.0, "HackRF One", False, 2 * 1024 * 1024, description="1815.3 MHz Band 3 20 MHz LTE downlink HackRF IQ"),
+    WildRFCaptureSpec("lte_ofdm_open5g_763m", "LTE_OFDM", "OFDM", "JiaoXianjun/open5G_rx (SigMF)", "https://raw.githubusercontent.com/JiaoXianjun/open5G_rx/master/tests/30720KSPS_dl_signal.sigmf-data", "GPL-3.0", "ci32_le", 30_720_000.0, 763_000_000.0, "BladeRF 2.0", False, 2 * 1024 * 1024, meta_url="https://raw.githubusercontent.com/JiaoXianjun/open5G_rx/master/tests/30720KSPS_dl_signal.sigmf-meta", description="763 MHz Band 20 30.72 MS/s downlink cellular OFDM IQ"),
+    _sdrmm_spec("ocusync_ofdm_mavic_air_2", "OCUSYNC_OFDM", "OFDM", "remote_id_ocusync_mavic_air_2_15m36", "cf32_le", 15_360_000.0, 2_400_000_000.0, "USRP B210", "AGPL-3.0", 2 * 1024 * 1024, "DJI Mavic Air 2 OcuSync OFDM DroneID burst"),
+    _sdrmm_spec("ocusync_ofdm_mini_2", "OCUSYNC_OFDM", "OFDM", "remote_id_ocusync_mini_2_15m36", "cf32_le", 15_360_000.0, 2_400_000_000.0, "USRP B210", "AGPL-3.0", 2 * 1024 * 1024, "DJI Mini 2 OcuSync OFDM DroneID burst"),
+
+    # --- SAT_PSK (+9 INFO_OK verified independent acquisitions -> PSK_QAM INFO_OK >= 24 train sessions) ---
+    WildRFCaptureSpec("sat_psk_by70_2_z3941245", "SAT_PSK", "PSK", "Zenodo (3941245)", "https://zenodo.org/api/records/3941245/files/BY02_2020-07-12T11%3A39%3A50_436152kHz_192ksps.raw/content", "CC-BY-4.0", "ci16_le", 192_000.0, 436_152_000.0, "UHF CubeSat RX", False, 2 * 1024 * 1024, description="BY70-2 CubeSat 436.152 MHz BPSK telemetry (2020-07-12)"),
+    _zenodo_sigmf_v40_spec("sat_psk_orion_p1_z7395644", "SAT_PSK", "PSK", 7395644, "Orion_2022-11-16T14%3A14%3A20", "ci16_le", 2_048_000.0, 2_216_500_000.0, "ATA / USRP N321", 2 * 1024 * 1024, "Artemis I Orion S-band telemetry pass 1 (2022-11-16 14:14Z)"),
+    _zenodo_sigmf_v40_spec("sat_psk_orion_p2_z7396606", "SAT_PSK", "PSK", 7396606, "Orion_2022-11-16T16%3A22%3A38", "ci16_le", 2_048_000.0, 2_216_500_000.0, "ATA / USRP N321", 2 * 1024 * 1024, "Artemis I Orion S-band telemetry pass 2 (2022-11-16 16:22Z)"),
+    WildRFCaptureSpec("sat_psk_gps_svn49_0625_z3262118", "SAT_PSK", "PSK", "Zenodo (3262118)", "https://zenodo.org/api/records/3262118/files/2019-06-25T20%3A59%3A36_000000.bin/content", "CC-BY-4.0", "ci16_le", 4_000_000.0, 1_575_420_000.0, "ATA / USRP", False, 2 * 1024 * 1024, description="GPS SVN49 L1 BPSK/QPSK pass (2019-06-25)"),
+    WildRFCaptureSpec("sat_psk_gps_svn49_0627_z3262118", "SAT_PSK", "PSK", "Zenodo (3262118)", "https://zenodo.org/api/records/3262118/files/2019-06-27T16%3A52%3A22_000006.bin/content", "CC-BY-4.0", "ci16_le", 4_000_000.0, 1_575_420_000.0, "ATA / USRP", False, 2 * 1024 * 1024, description="GPS SVN49 L1 BPSK/QPSK pass (2019-06-27)"),
+    _ao_wav_spec("sat_psk_rs44_20261215", "SAT_PSK", "PSK", "sdr-20261215-150305-z-435640000-hz-rf-rs-44", "SDR_20261215_150305Z_435640000Hz_RF_RS44.wav", 128_000.0, 435_640_000.0, "VHF/UHF Sat RX (IQ WAV)", "RS-44 DOSAAF-85 satellite UHF transponder IQ (2026-12-15)"),
+    _ao_wav_spec("sat_psk_rs44_20261211", "SAT_PSK", "PSK", "sdr-20261211-023243-z-435640000-hz-rf-rs-44", "SDR_20261211_023243Z_435640000Hz_RF_RS44.wav", 128_000.0, 435_640_000.0, "VHF/UHF Sat RX (IQ WAV)", "RS-44 DOSAAF-85 satellite UHF transponder IQ (2026-12-11)"),
+    _zenodo_sigmf_v40_spec("sat_psk_easat2_0115_z5866602", "SAT_PSK", "PSK", 5866602, "EASAT-2_2022-01-15T18%3A07%3A37.955482_1x", "ci16_le", 3_840_000.0, 436_500_000.0, "ATA antenna 1f / USRP N320", 2 * 1024 * 1024, "EASAT-2 / PocketQube 436.5 MHz pass (2022-01-15)"),
+    WildRFCaptureSpec("sat_psk_inmarsat_jaero_48k", "SAT_PSK", "PSK", "adswill/OnAir-SDR", f"{_ONAIR_SDR_DATA}/aero/jaero_c8400_48k.s8", "GPL-3.0", "ci8", 48_000.0, 1_545_000_000.0, "L-band Sat RX", False, 1024 * 1024, description="Inmarsat Aero 8400 bps C-channel OQPSK/BPSK IQ"),
+)
+
+_V40_EXPANSION_SOURCES = _V40_EXPANSION_SOURCES + _V40_SESSION_EXPANSION_SOURCES
 _V40_EXPANSION_IDS: frozenset[str] = frozenset(s.capture_id for s in _V40_EXPANSION_SOURCES)
 SURVEY_SOURCES = SURVEY_SOURCES + _V40_EXPANSION_SOURCES
 
@@ -1429,11 +1615,13 @@ def _frame_bytes_for_datatype(datatype: str) -> int:
 
 
 def _parse_wav_iq_header(buf: bytes) -> dict[str, Any]:
-    """Parse a RIFF/WAVE header and enforce strictly 2-channel uncompressed PCM/IEEE-float IQ."""
-    if len(buf) < 44 or buf[:4] != b"RIFF" or buf[8:12] != b"WAVE":
+    """Parse a RIFF/RF64 WAVE header and enforce strictly 2-channel uncompressed PCM/IEEE-float IQ."""
+    if len(buf) < 44 or buf[:4] not in (b"RIFF", b"RF64") or buf[8:12] != b"WAVE":
         raise ValueError("Invalid RIFF/WAVE header for .wav IQ capture")
 
     pos = 12
+    ds64_data_size: int | None = None
+    has_kiwi_chunk = False
     audio_fmt: int | None = None
     nchannels: int | None = None
     sample_rate_hz: float | None = None
@@ -1446,7 +1634,11 @@ def _parse_wav_iq_header(buf: bytes) -> dict[str, Any]:
         chunk_id = buf[pos : pos + 4]
         chunk_size = struct.unpack_from("<I", buf, pos + 4)[0]
         payload_start = pos + 8
-        if chunk_id == b"fmt ":
+        if chunk_id == b"ds64" and payload_start + 16 <= len(buf):
+            ds64_data_size = int(struct.unpack_from("<Q", buf, payload_start + 8)[0])
+        elif chunk_id == b"kiwi":
+            has_kiwi_chunk = True
+        elif chunk_id == b"fmt ":
             if payload_start + 16 > len(buf):
                 raise ValueError("Truncated WAV fmt chunk")
             a_fmt, nch, sr, _br, b_align, bps = struct.unpack_from("<HHIIHH", buf, payload_start)
@@ -1460,7 +1652,11 @@ def _parse_wav_iq_header(buf: bytes) -> dict[str, Any]:
             bits_per_sample = int(bps)
         elif chunk_id == b"data":
             data_offset = payload_start
-            data_size = int(chunk_size)
+            data_size = (
+                ds64_data_size
+                if (chunk_size == 0xFFFFFFFF and ds64_data_size is not None)
+                else int(chunk_size)
+            )
             break
         pos = payload_start + chunk_size + (chunk_size & 1)
 
@@ -1490,6 +1686,7 @@ def _parse_wav_iq_header(buf: bytes) -> dict[str, Any]:
         "frame_bytes": frame_bytes,
         "data_offset": data_offset,
         "data_size": int(data_size or 0),
+        "has_kiwi_chunk": has_kiwi_chunk,
     }
 
 
@@ -1674,13 +1871,69 @@ def load_wild_iq_file(
     if suf == ".wav" or fmt in ("wav", "wav_iq"):
         file_bytes = path.stat().st_size
         with path.open("rb") as f:
-            hdr_bytes = f.read(8192)
+            hdr_bytes = f.read(32768)
         wav_info = _parse_wav_iq_header(hdr_bytes)
         if meta["sample_rate_hz"] is None:
             meta["sample_rate_hz"] = wav_info["sample_rate_hz"]
         meta["nchannels"] = wav_info["nchannels"]
         data_offset = wav_info["data_offset"]
         frame_bytes = wav_info["frame_bytes"]
+        bps = wav_info["bits_per_sample"]
+        afmt = wav_info["audio_fmt"]
+        meta["bits_per_sample"] = int(bps)
+        meta["audio_fmt"] = int(afmt)
+        if wav_info.get("has_kiwi_chunk"):
+            full_wav = path.read_bytes()
+            wpos = 12
+            parts: list[bytes] = []
+            while wpos + 8 <= len(full_wav):
+                cid_b = full_wav[wpos : wpos + 4]
+                csz = struct.unpack_from("<I", full_wav, wpos + 4)[0]
+                ps = wpos + 8
+                if cid_b == b"data":
+                    end_b = min(len(full_wav), ps + int(csz))
+                    if end_b > ps:
+                        parts.append(full_wav[ps:end_b])
+                wpos = ps + int(csz) + (int(csz) & 1)
+            raw_cat = b"".join(parts)
+            total_samps = len(raw_cat) // frame_bytes
+            avail_samples = max(0, total_samps - offset_samples)
+            read_samples = avail_samples if max_samples is None else min(avail_samples, int(max_samples))
+            if read_samples == 0:
+                meta["num_samples"] = 0
+                return np.zeros((0,), dtype=np.complex64), meta
+            b0 = offset_samples * frame_bytes
+            b1 = b0 + read_samples * frame_bytes
+            raw_seg = raw_cat[b0:b1]
+            if afmt == 3 and bps == 32:
+                raw = np.frombuffer(raw_seg, dtype="<f4").reshape(-1, 2)
+                iq = (raw[:, 0] + 1j * raw[:, 1]).astype(np.complex64)
+            elif afmt == 3 and bps == 64:
+                raw = np.frombuffer(raw_seg, dtype="<f8").reshape(-1, 2)
+                iq = (raw[:, 0].astype(np.float32) + 1j * raw[:, 1].astype(np.float32)).astype(np.complex64)
+            elif bps == 8:
+                raw = np.frombuffer(raw_seg, dtype=np.uint8).reshape(-1, 2)
+                pairs = (raw.astype(np.float32) - 128.0) / 128.0
+                iq = (pairs[:, 0] + 1j * pairs[:, 1]).astype(np.complex64)
+            elif bps == 16:
+                raw = np.frombuffer(raw_seg, dtype="<i2").reshape(-1, 2)
+                pairs = raw.astype(np.float32) / 32768.0
+                iq = (pairs[:, 0] + 1j * pairs[:, 1]).astype(np.complex64)
+            elif bps == 24:
+                raw_u8 = np.frombuffer(raw_seg, dtype=np.uint8).reshape(-1, 2, 3)
+                vals = (
+                    raw_u8[..., 0].astype(np.int32)
+                    | (raw_u8[..., 1].astype(np.int32) << 8)
+                    | (raw_u8[..., 2].astype(np.int8).astype(np.int32) << 16)
+                )
+                pairs = vals.astype(np.float32) / 8388608.0
+                iq = (pairs[:, 0] + 1j * pairs[:, 1]).astype(np.complex64)
+            else:  # bps == 32 PCM
+                raw = np.frombuffer(raw_seg, dtype="<i4").reshape(-1, 2)
+                pairs = raw.astype(np.float32) / 2147483648.0
+                iq = (pairs[:, 0] + 1j * pairs[:, 1]).astype(np.complex64)
+            meta["num_samples"] = int(iq.shape[0])
+            return iq, meta
         raw_avail_bytes = max(0, file_bytes - data_offset)
         if wav_info["data_size"] > 0 and file_bytes >= data_offset + wav_info["data_size"]:
             raw_avail_bytes = min(raw_avail_bytes, wav_info["data_size"])
@@ -1690,8 +1943,6 @@ def load_wild_iq_file(
             meta["num_samples"] = 0
             return np.zeros((0,), dtype=np.complex64), meta
         byte_off = data_offset + offset_samples * frame_bytes
-        bps = wav_info["bits_per_sample"]
-        afmt = wav_info["audio_fmt"]
         if afmt == 3 and bps == 32:
             raw = np.fromfile(path, dtype="<f4", count=read_samples * 2, offset=byte_off).reshape(-1, 2)
             iq = (raw[:, 0] + 1j * raw[:, 1]).astype(np.complex64)
@@ -1888,6 +2139,7 @@ def download_wild_rf_corpus(
                         reused["fetch_status"] = "cached"
                         reused["rms"] = round(rms, 6)
                         reused["num_samples"] = int(iq.size)
+                        reused["session_id"] = infer_session_id(reused)
                         if reused.get("sample_rate_hz") is None and iq_meta.get("sample_rate_hz") is not None:
                             reused["sample_rate_hz"] = float(iq_meta["sample_rate_hz"])
                         if reused.get("center_freq_hz") is None and iq_meta.get("center_freq_hz") is not None:
@@ -1963,7 +2215,7 @@ def download_wild_rf_corpus(
 
             eff_dtype_l = eff_dtype.strip().lower()
             if eff_dtype_l in ("wav", "wav_iq"):
-                wav_info = _parse_wav_iq_header(raw_payload[:8192])
+                wav_info = _parse_wav_iq_header(raw_payload[:32768])
                 data_offset = wav_info["data_offset"]
                 frame_bytes = wav_info["frame_bytes"]
                 if entry.get("sample_rate_hz") is None and wav_info.get("sample_rate_hz") is not None:
@@ -2009,6 +2261,7 @@ def download_wild_rf_corpus(
             entry["num_samples"] = int(iq.size)
             entry["byte_size"] = int(aligned_len)
             entry["rms"] = round(rms, 6)
+            entry["session_id"] = infer_session_id(entry)
             entry["verified"] = True
             entry["fetch_status"] = f"ok_http_{http_status}"
         except Exception as exc:
@@ -2089,6 +2342,7 @@ def load_cached_wild_captures(
         rec["iq"] = iq
         rec["data_path"] = data_path
         rec["meta_path"] = meta_path
+        rec["session_id"] = infer_session_id(rec)
         if rec.get("sample_rate_hz") is None and iq_meta.get("sample_rate_hz") is not None:
             rec["sample_rate_hz"] = iq_meta["sample_rate_hz"]
         if rec.get("center_freq_hz") is None and iq_meta.get("center_freq_hz") is not None:
@@ -2303,18 +2557,94 @@ def select_active_capture_windows(
     return [np.ascontiguousarray(c64[s : s + window_len], dtype=np.complex64) for s in chosen]
 
 
+def infer_session_id(cap: Mapping[str, Any]) -> str:
+    """Deterministically map a wild capture record to its physical acquisition session ID.
+
+    Groups same-session / multi-subband / multi-antenna / same-observation / repeat-trial
+    captures so zero correlated captures can straddle `train` and `test_seen`.
+    """
+    cid = str(cap.get("capture_id", "")).strip()
+    c_low = cid.lower()
+
+    # FM_ANALOG: same-campaign / shared-source HackRF recordings
+    if c_low.startswith("fm_wbfm_hackrf_98m_rec"):
+        return "dramirezbe_hackrf_98m"
+    if c_low in (
+        "fm_wbfm_hackrf_98m1_8m",
+        "fm_wbfm_hackrf_103m7_8m",
+        "fm_wbfm_sdrmm_240k",
+        "fm_wbfm_sdrmm_99m9_240k",
+    ):
+        return "lclinkous_hackrf_98m"
+
+    # CSS: shared EPFL LoRa dataset extractions in sdrmm
+    if c_low.startswith("lora_css_epfl_"):
+        return "sdrmm_epfl_lora_20261007"
+
+    # OFDM: shared-laptop / shared-dataset / shared-campaign acquisitions
+    if c_low.startswith("wifi_ofdm_z10450181_"):
+        return "z10450181_intel8265"
+    if c_low.startswith("wifi_ofdm_z20186947_"):
+        return "z20186947_wifi_rffi"
+    if c_low.startswith("nr5g_ofdm_codeisfire_"):
+        return "codeisfire_usrpx310_20230223"
+    if c_low.startswith("nbiot_ofdm_zenodo"):
+        return "destevez_nbiot_v16_20251231"
+    if c_low.startswith("lte_ofdm_capturelte_"):
+        return "capturelte_mladaboleslav_20180214"
+
+    # MULTI_EMITTER: shared station-day HF wideband recordings
+    if c_low.startswith("cw_hf_wav_kc2lrc_"):
+        return "z858422_kc2lrc_20170821"
+    if c_low.startswith("cw_hf_wav_vu2ptt_"):
+        return "vu2ptt_20170821"
+
+    # FSK_CPM: multi-RTL / simultaneous subchannel extractions
+    if c_low in ("gsm_gmsk_sms_dl_cfile", "gsm_gmsk_sms_ul_cfile"):
+        return "grgsm_sms_multirtl"
+    if c_low in ("nxdn_fsk_48_12k", "nxdn_fsk_96_48k"):
+        return "sdrmm_nxdn_20261125"
+    if c_low in ("tetrapol_gmsk_ctrl_48k", "tetrapol_gmsk_traf_48k"):
+        return "sdrmm_tetrapol_20261012"
+
+    # PSK_QAM: same-day ATA observations, multi-antenna, multi-subband, shared Zenodo record
+    if c_low.startswith("sat_psk_ce5_loi2_") or c_low == "sat_psk_ce5_20201129_z4323363":
+        return "ata_ce5_20201129"
+    if c_low.startswith("sat_psk_voyager1_"):
+        return "ata_voyager1_20201114"
+    if c_low.startswith("sat_psk_lucy_"):
+        return "ata_lucy_20211017"
+    if c_low.startswith("sat_psk_psyche_"):
+        return "ata_psyche_20231013"
+    if c_low.startswith("sat_psk_hera"):
+        return "ata_hera_20241007"
+    if c_low.startswith("sat_psk_juice_"):
+        return "ata_juice_20230415"
+    if c_low.startswith("sat_psk_galileo_e31_"):
+        return "z4099129_galileo_e31"
+    if "z22671458" in c_low:
+        return "z22671458_roman"
+    if "z6907821" in c_low:
+        return "z6907821_vegac"
+    if c_low.startswith("sat_psk_orion_"):
+        return "ata_orion_20221116"
+
+    explicit = str(cap.get("session_id", "")).strip()
+    if explicit:
+        return explicit
+    return cid or str(cap.get("source_url", "unknown_session"))
+
+
 def build_capture_disjoint_wild_split(
     cache_dir: str | Path | None = None,
     *,
     unseen_ood_protocols: Sequence[str] = WILD_UNSEEN_OOD_PROTOCOLS,
 ) -> dict[str, Any]:
-    """Deterministically partition cached verified wild captures with ZERO capture or OOD leakage.
+    """Deterministically partition cached verified wild captures with ZERO session, capture, or OOD leakage.
 
-    Returns:
-      - `train_captures`: multi-capture seen protocols (~75% of distinct captures per protocol)
-      - `test_seen_captures`: held-out independent captures from the same seen protocols
-      - `test_unseen_ood_captures`: 100% zero-shot unseen wild protocols (`WILD_UNSEEN_OOD_PROTOCOLS`)
-      - `seen_protocols`, `unseen_protocols`, and explicit disjointness verification metadata.
+    Groups captures by `(protocol, session_id)` via `infer_session_id(cap)` so all captures
+    sharing a physical recording session / multi-subband / multi-antenna / same-observation
+    stay strictly in the same split.
     """
     unseen_set = {str(p).strip().upper() for p in unseen_ood_protocols}
     caps = load_cached_wild_captures(cache_dir, verified_only=True)
@@ -2336,6 +2666,7 @@ def build_capture_disjoint_wild_split(
             f"Capture {c['capture_id']} contains non-finite IQ samples!"
         )
         assert _compute_rms(iq_arr) > MIN_VALID_RMS, f"Capture {c['capture_id']} is silent (rms <= {MIN_VALID_RMS})!"
+        c["session_id"] = infer_session_id(c)
         proto = str(c.get("protocol", "")).strip().upper()
         if not proto:
             continue
@@ -2344,6 +2675,7 @@ def build_capture_disjoint_wild_split(
     train_caps: list[dict[str, Any]] = []
     test_seen_caps: list[dict[str, Any]] = []
     test_unseen_caps: list[dict[str, Any]] = []
+    single_session_protocols: list[str] = []
 
     for proto in sorted(by_proto.keys()):
         group = sorted(by_proto[proto], key=lambda d: str(d.get("capture_id", "")))
@@ -2353,32 +2685,52 @@ def build_capture_disjoint_wild_split(
         assert len(group) >= 2, (
             f"Non-unseen protocol {proto!r} has len(group)={len(group)} < 2; refusing silent OOD routing!"
         )
-        n = len(group)
-        if n >= 20:
-            n_test = max(5, int(round(0.25 * n)))
-        elif n >= 6:
+        session_buckets: dict[str, list[dict[str, Any]]] = {}
+        for item in group:
+            session_buckets.setdefault(str(item["session_id"]), []).append(item)
+        session_keys = sorted(session_buckets.keys())
+        n_sess = len(session_keys)
+        if n_sess == 1:
+            # Single physical session with >=2 sub-captures (e.g. control+traffic or DL+UL):
+            # keep unbroken in train so zero shared session can leak between train and test_seen.
+            single_session_protocols.append(proto)
+            train_caps.extend(session_buckets[session_keys[0]])
+            continue
+
+        if n_sess >= 20:
+            n_test = max(5, int(round(0.25 * n_sess)))
+        elif n_sess >= 6:
             n_test = 2
         else:
             n_test = 1
-        # Deterministic evenly-spaced holdout indices across sorted capture_ids
+        # Deterministic evenly-spaced holdout indices across sorted session_ids
         if n_test == 1:
-            test_idx_set = {n // 2}
+            test_idx_set = {n_sess // 2}
         else:
-            test_idx_set = set(np.linspace(0, n - 1, num=n_test, dtype=int).tolist())
-        for i, item in enumerate(group):
+            test_idx_set = set(np.linspace(0, n_sess - 1, num=n_test, dtype=int).tolist())
+        for i, sid in enumerate(session_keys):
             if i in test_idx_set:
-                test_seen_caps.append(item)
+                test_seen_caps.extend(session_buckets[sid])
             else:
-                train_caps.append(item)
+                train_caps.extend(session_buckets[sid])
 
     train_ids = {str(c["capture_id"]) for c in train_caps}
     test_seen_ids = {str(c["capture_id"]) for c in test_seen_caps}
     test_unseen_ids = {str(c["capture_id"]) for c in test_unseen_caps}
+    train_sessions = {str(c["session_id"]) for c in train_caps}
+    test_seen_sessions = {str(c["session_id"]) for c in test_seen_caps}
+    test_unseen_sessions = {str(c["session_id"]) for c in test_unseen_caps}
     train_protos = sorted({str(c["protocol"]).upper() for c in train_caps})
     unseen_protos = sorted({str(c["protocol"]).upper() for c in test_unseen_caps})
 
     assert train_ids.isdisjoint(test_seen_ids | test_unseen_ids), "Capture ID leakage between wild train and eval splits!"
     assert test_seen_ids.isdisjoint(test_unseen_ids), "Capture ID leakage between wild test_seen and test_unseen!"
+    assert train_sessions.isdisjoint(test_seen_sessions | test_unseen_sessions), (
+        f"Session leakage across train vs test splits: {train_sessions & (test_seen_sessions | test_unseen_sessions)}"
+    )
+    assert test_seen_sessions.isdisjoint(test_unseen_sessions), (
+        f"Session leakage between test_seen and test_unseen: {test_seen_sessions & test_unseen_sessions}"
+    )
     assert set(train_protos).isdisjoint(set(unseen_protos)), "Protocol leakage into unseen wild OOD!"
     assert set(unseen_protos) == set(unseen_set), (
         f"Unseen OOD protocol set mismatch: got {unseen_protos}, expected {sorted(unseen_set)}"
@@ -2386,15 +2738,41 @@ def build_capture_disjoint_wild_split(
 
     train_sf_counts: dict[str, int] = {sf: 0 for sf in CANONICAL_SUPERFAMILIES}
     test_seen_sf_counts: dict[str, int] = {sf: 0 for sf in CANONICAL_SUPERFAMILIES}
+    test_unseen_sf_counts: dict[str, int] = {}
+    train_sf_sessions: dict[str, set[str]] = {sf: set() for sf in CANONICAL_SUPERFAMILIES}
+    test_seen_sf_sessions: dict[str, set[str]] = {sf: set() for sf in CANONICAL_SUPERFAMILIES}
+    test_unseen_sf_sessions: dict[str, set[str]] = {}
+
     for c in train_caps:
         sf = map_mod_to_superfamily(str(c.get("modulation_family", c.get("protocol", ""))))
-        assert sf in train_sf_counts, f"Unexpected train super-family {sf!r} for capture {c['capture_id']}"
+        assert sf in CANONICAL_SUPERFAMILIES, f"Unexpected train super-family {sf!r} for capture {c['capture_id']}"
         train_sf_counts[sf] += 1
+        train_sf_sessions[sf].add(str(c["session_id"]))
     for c in test_seen_caps:
         sf = map_mod_to_superfamily(str(c.get("modulation_family", c.get("protocol", ""))))
-        test_seen_sf_counts[sf] = test_seen_sf_counts.get(sf, 0) + 1
+        assert sf in CANONICAL_SUPERFAMILIES, f"Unexpected test_seen super-family {sf!r} for capture {c['capture_id']}"
+        test_seen_sf_counts[sf] += 1
+        test_seen_sf_sessions[sf].add(str(c["session_id"]))
+    for c in test_unseen_caps:
+        sf = map_mod_to_superfamily(str(c.get("modulation_family", c.get("protocol", ""))))
+        assert sf in ALL_WILD_SUPERFAMILIES, (
+            f"Unexpected test_unseen_ood super-family {sf!r} for capture {c['capture_id']}"
+        )
+        test_unseen_sf_counts[sf] = test_unseen_sf_counts.get(sf, 0) + 1
+        test_unseen_sf_sessions.setdefault(sf, set()).add(str(c["session_id"]))
+
+    train_session_counts: dict[str, int] = {sf: len(s) for sf, s in train_sf_sessions.items()}
+    test_seen_session_counts: dict[str, int] = {sf: len(s) for sf, s in test_seen_sf_sessions.items()}
+    test_unseen_session_counts: dict[str, int] = {sf: len(s) for sf, s in test_unseen_sf_sessions.items()}
+
     assert min(train_sf_counts.values()) >= 20, (
-        f"Under-calibrated train super-family counts (<20): {train_sf_counts}"
+        f"Under-calibrated train super-family capture counts (<20): {train_sf_counts}"
+    )
+    assert min(train_session_counts.values()) >= 20, (
+        f"Under-calibrated train independent session counts (<20): {train_session_counts}"
+    )
+    assert min(test_seen_session_counts.values()) >= 1, (
+        f"All 7 canonical super-families must be populated in test_seen: {test_seen_session_counts}"
     )
 
     return {
@@ -2408,10 +2786,18 @@ def build_capture_disjoint_wild_split(
             "num_train_captures": len(train_caps),
             "num_test_seen_captures": len(test_seen_caps),
             "num_test_unseen_ood_captures": len(test_unseen_caps),
+            "num_train_sessions": len(train_sessions),
+            "num_test_seen_sessions": len(test_seen_sessions),
+            "num_test_unseen_ood_sessions": len(test_unseen_sessions),
             "num_seen_protocols": len(train_protos),
             "num_unseen_ood_protocols": len(unseen_protos),
+            "single_session_protocols": single_session_protocols,
             "train_superfamily_counts": train_sf_counts,
             "test_seen_superfamily_counts": test_seen_sf_counts,
+            "test_unseen_ood_superfamily_counts": test_unseen_sf_counts,
+            "train_session_counts": train_session_counts,
+            "test_seen_session_counts": test_seen_session_counts,
+            "test_unseen_ood_session_counts": test_unseen_session_counts,
         },
     }
 
@@ -2473,16 +2859,21 @@ def export_wild_split_bundle_npz(
     info_ok_cap_stats: dict[str, Any] = {
         "train_info_ok_superfamily_counts": {sf: 0 for sf in CANONICAL_SUPERFAMILIES},
         "test_seen_info_ok_superfamily_counts": {sf: 0 for sf in CANONICAL_SUPERFAMILIES},
+        "train_info_ok_session_counts": {sf: 0 for sf in CANONICAL_SUPERFAMILIES},
+        "test_seen_info_ok_session_counts": {sf: 0 for sf in CANONICAL_SUPERFAMILIES},
         "total_captures_with_info_ok": 0,
         "total_captures": 0,
         "new_v40_captures_checked": 0,
         "new_v40_captures_info_ok_passed": 0,
     }
+    train_info_ok_sessions: dict[str, set[str]] = {sf: set() for sf in CANONICAL_SUPERFAMILIES}
+    test_seen_info_ok_sessions: dict[str, set[str]] = {sf: set() for sf in CANONICAL_SUPERFAMILIES}
 
     def _pack_group(key: str, caps: Sequence[dict[str, Any]], max_w: int) -> None:
         w_list: list[np.ndarray] = []
         for cap in caps:
             cap_id = str(cap["capture_id"])
+            sess_id = str(cap.get("session_id") or infer_session_id(cap))
             wins = select_active_capture_windows(cap["iq"], window_len=window_len, max_windows=max_w)
             ok_wins = 0
             with torch.no_grad():
@@ -2504,6 +2895,7 @@ def export_wild_split_bundle_npz(
                         {
                             "row_idx": idx,
                             "capture_id": cap_id,
+                            "session_id": sess_id,
                             "protocol": str(cap["protocol"]).upper(),
                             "modulation_family": str(cap.get("modulation_family", "UNKNOWN")).upper(),
                             "window_idx": wi,
@@ -2526,8 +2918,10 @@ def export_wild_split_bundle_npz(
                 sf = map_mod_to_superfamily(str(cap.get("modulation_family", cap.get("protocol", ""))))
                 if key == "train" and sf in info_ok_cap_stats["train_info_ok_superfamily_counts"]:
                     info_ok_cap_stats["train_info_ok_superfamily_counts"][sf] += 1
+                    train_info_ok_sessions[sf].add(sess_id)
                 elif key == "test_seen" and sf in info_ok_cap_stats["test_seen_info_ok_superfamily_counts"]:
                     info_ok_cap_stats["test_seen_info_ok_superfamily_counts"][sf] += 1
+                    test_seen_info_ok_sessions[sf].add(sess_id)
 
         if w_list:
             stacked = np.stack(w_list, axis=0)
@@ -2541,9 +2935,19 @@ def export_wild_split_bundle_npz(
     _pack_group("test_seen", split["test_seen_captures"], eval_windows_per_cap)
     _pack_group("test_unseen_ood", split["test_unseen_ood_captures"], eval_windows_per_cap)
 
+    info_ok_cap_stats["train_info_ok_session_counts"] = {
+        sf: len(s) for sf, s in train_info_ok_sessions.items()
+    }
+    info_ok_cap_stats["test_seen_info_ok_session_counts"] = {
+        sf: len(s) for sf, s in test_seen_info_ok_sessions.items()
+    }
     train_ok_sf = info_ok_cap_stats["train_info_ok_superfamily_counts"]
+    train_ok_sess = info_ok_cap_stats["train_info_ok_session_counts"]
     assert min(train_ok_sf.values()) >= 20, (
         f"Every canonical super-family must have >=20 INFO_OK train captures at window_len={window_len}; got {train_ok_sf}"
+    )
+    assert min(train_ok_sess.values()) >= 20, (
+        f"Every canonical super-family must have >=20 INFO_OK independent train sessions at window_len={window_len}; got {train_ok_sess}"
     )
 
     all_split_caps = split["train_captures"] + split["test_seen_captures"] + split["test_unseen_ood_captures"]
@@ -2609,6 +3013,22 @@ def load_wild_split_bundle_npz(bundle_npz_path: str | Path) -> dict[str, Any]:
     assert train_ids.isdisjoint(seen_ids), "Capture leakage in loaded wild bundle (train vs test_seen)!"
     assert train_ids.isdisjoint(unseen_ids), "Capture leakage in loaded wild bundle (train vs test_unseen)!"
     assert seen_ids.isdisjoint(unseen_ids), "Capture leakage in loaded wild bundle (test_seen vs test_unseen)!"
+    if all("session_id" in r for r in train_wins + test_seen_wins + test_unseen_wins):
+        train_sess = {str(r["session_id"]) for r in train_wins}
+        seen_sess = {str(r["session_id"]) for r in test_seen_wins}
+        unseen_sess = {str(r["session_id"]) for r in test_unseen_wins}
+        assert train_sess.isdisjoint(seen_sess | unseen_sess), (
+            "Session leakage in loaded wild bundle (train vs test)!"
+        )
+        assert seen_sess.isdisjoint(unseen_sess), (
+            "Session leakage in loaded wild bundle (test_seen vs test_unseen)!"
+        )
+    for r in train_wins:
+        assert map_mod_to_superfamily(str(r.get("modulation_family", r.get("protocol", "")))) in CANONICAL_SUPERFAMILIES
+    for r in test_seen_wins:
+        assert map_mod_to_superfamily(str(r.get("modulation_family", r.get("protocol", "")))) in CANONICAL_SUPERFAMILIES
+    for r in test_unseen_wins:
+        assert map_mod_to_superfamily(str(r.get("modulation_family", r.get("protocol", "")))) in ALL_WILD_SUPERFAMILIES
     assert train_protos.isdisjoint(unseen_protos), "Protocol leakage in loaded wild bundle (train vs test_unseen)!"
     assert set(meta["unseen_protocols"]) == set(WILD_UNSEEN_OOD_PROTOCOLS), (
         f"Unseen OOD protocol set mismatch in bundle: {meta['unseen_protocols']}"

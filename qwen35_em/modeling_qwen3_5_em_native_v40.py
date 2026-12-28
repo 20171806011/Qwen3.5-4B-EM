@@ -18,6 +18,7 @@ Full Constructive Architecture (Dot #94 & Dot #95: C1–C4):
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path
@@ -92,15 +93,18 @@ _RE_V40_UNIV_CI = re.compile(
 )
 
 
+_IN_FROM_EM_PRETRAINED: ContextVar[bool] = ContextVar("_IN_FROM_EM_PRETRAINED", default=False)
+
+
 def classify_v40_prompt_mode(question: str) -> Literal["v22", "v30", "v40_overlap", "generic"]:
-    """Route user question deterministically into `v22`, `v40_overlap`, `v30`, or `generic`."""
+    """Route user question deterministically into `v40_overlap`, `v30`, `v22`, or `generic`."""
     q = str(question or "")
-    if _RE_V22_CS.search(q) or _RE_V22_CI.search(q):
-        return "v22"
     if _RE_V40_OVERLAP_CI.search(q):
         return "v40_overlap"
-    if _RE_V30_CI.search(q) or _RE_V40_UNIV_CI.search(q):
+    if _RE_V40_UNIV_CI.search(q) or _RE_V30_CI.search(q):
         return "v30"
+    if _RE_V22_CS.search(q) or _RE_V22_CI.search(q):
+        return "v22"
     return "generic"
 
 
@@ -138,6 +142,7 @@ class Qwen3_5EMNativeV40Config(PretrainedConfig):
         em_page_samples: int = PAGE_SAMPLES,
         em_universal_max_samples: int = 16384,
         em_stream_max_samples: int = 131072,
+        em_stream_split_samples: int = 16384,
         em_stiefel_mode: Literal["frozen", "cayley"] = "frozen",
         em_lora_layers: Sequence[int] = (3, 7, 11, 15, 19, 23, 27, 31),
         em_attn_lora_rank: int = 16,
@@ -159,6 +164,7 @@ class Qwen3_5EMNativeV40Config(PretrainedConfig):
         self.em_page_samples = int(em_page_samples)
         self.em_universal_max_samples = int(em_universal_max_samples)
         self.em_stream_max_samples = int(em_stream_max_samples)
+        self.em_stream_split_samples = max(2, int(em_stream_split_samples))
         self.em_stiefel_mode = str(em_stiefel_mode)
         self.em_lora_layers = [int(x) for x in em_lora_layers]
         self.em_attn_lora_rank = int(em_attn_lora_rank)
@@ -202,11 +208,16 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
             )
 
         for p in self.qwen_model.parameters():
+            if getattr(p.device, "type", "") == "meta":
+                raise RuntimeError(
+                    "Qwen3_5EMNativeV40ForCausalLM detected weights offloaded to 'meta' device; "
+                    "use single-device placement or multi-GPU device_map without meta/disk offload."
+                )
             p.requires_grad_(False)
 
         text_cfg = getattr(self.qwen_model.config, "text_config", self.qwen_model.config)
         hidden_size = int(getattr(text_cfg, "hidden_size", 2560))
-        dev = next(self.qwen_model.parameters()).device
+        dev = self._get_embed_device()
 
         # 33 pre-L0 virtual placeholders overwritten in-place by L0's 33 continuous physical tokens
         self.virtual_slot_placeholders = nn.Parameter(
@@ -221,6 +232,7 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
             stiefel_mode=config.em_stiefel_mode,  # type: ignore[arg-type]
             v22_page_samples=config.em_page_samples,
             universal_max_samples=config.em_universal_max_samples,
+            stream_split_samples=int(getattr(config, "em_stream_split_samples", 16384)),
             k_max_roi=config.em_k_max_roi,
             semantic_role_anchors=anchors,
             fit_reference_buffers=fit_reference_buffers,
@@ -242,6 +254,34 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
 
     def get_input_embeddings(self) -> nn.Module:
         return self.qwen_model.get_input_embeddings()
+
+    def _get_embed_device(self) -> torch.device:
+        embed = self.get_input_embeddings()
+        if embed is not None:
+            for p in embed.parameters():
+                if getattr(p.device, "type", "") != "meta":
+                    return p.device
+        for p in self.qwen_model.parameters():
+            if getattr(p.device, "type", "") != "meta":
+                return p.device
+        raise RuntimeError(
+            "Qwen3_5EMNativeV40ForCausalLM has no materialized non-meta parameters; "
+            "avoid meta/disk offloading in device_map."
+        )
+
+    def _get_embed_dtype(self) -> torch.dtype:
+        embed = self.get_input_embeddings()
+        if embed is not None:
+            for p in embed.parameters():
+                if getattr(p.device, "type", "") != "meta":
+                    return p.dtype
+        for p in self.qwen_model.parameters():
+            if getattr(p.device, "type", "") != "meta":
+                return p.dtype
+        raise RuntimeError(
+            "Qwen3_5EMNativeV40ForCausalLM has no materialized non-meta parameters; "
+            "avoid meta/disk offloading in device_map."
+        )
 
     def forward(self, *args: Any, **kwargs: Any) -> Any:
         """Pure-text path runs unmodified Qwen3.5 verbatim (`byte_equal = True`, `max_abs_diff = 0.0`)."""
@@ -289,8 +329,8 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         """Assemble `[1, prompt_len, D]` prompt embeddings + exact list of 33 slot positions."""
         assert len(seg_ids) == V40_NUM_SLOTS + 1
         embed = self.get_input_embeddings()
-        dev = next(self.qwen_model.parameters()).device
-        model_dtype = next(self.qwen_model.parameters()).dtype
+        dev = self._get_embed_device()
+        model_dtype = self._get_embed_dtype()
 
         parts: list[torch.Tensor] = []
         slot_positions: list[int] = []
@@ -346,6 +386,8 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
             if sample_rate_hz is not None:
                 meta["sample_rate_hz"] = float(sample_rate_hz)
 
+        orig_len = int(raw_c.shape[0])
+        truncated = bool(orig_len > stream_cap)
         if raw_c.shape[0] > stream_cap:
             if active_window:
                 wins = select_active_capture_windows(raw_c, window_len=stream_cap, max_windows=1)
@@ -357,10 +399,42 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         else:
             raw_c = np.ascontiguousarray(raw_c, dtype=np.complex64)
 
+        meta["original_num_samples"] = orig_len
+        meta["truncated"] = truncated
         meta["num_samples"] = int(raw_c.shape[0])
         meta["v22_slice_samples"] = min_len
         meta["universal_slice_samples"] = min(int(raw_c.shape[0]), int(self.config.em_universal_max_samples))
-        dev = next(self.qwen_model.parameters()).device
+        fmt_tag = str(
+            meta.get("sigmf_datatype") or meta.get("datatype") or meta.get("sample_format") or meta.get("format") or ""
+        ).strip().lower()
+        if not fmt_tag and not isinstance(iq_source, (torch.Tensor, np.ndarray)):
+            fmt_tag = Path(iq_source).suffix.lower().lstrip(".")
+        inferred_delta: float | None = None
+        if fmt_tag in ("cu8", "u8", "rtlsdr"):
+            inferred_delta = 1.0 / 127.5
+        elif fmt_tag in ("ci8", "ci8_le", "cs8", "i8"):
+            inferred_delta = 1.0 / 128.0
+        elif fmt_tag in ("sc16", "cs16", "ci16", "ci16_le", "ci16_be", "sc16_be", "int16", "ri16", "ri16_le", "ri16_be"):
+            inferred_delta = 1.0 / 32768.0
+        elif fmt_tag in ("ci32", "ci32_le", "sc32", "cs32", "ci32_be", "sc32_be"):
+            inferred_delta = 1.0 / 2147483648.0
+        elif fmt_tag in ("wav", "wav_iq"):
+            afmt = meta.get("audio_fmt")
+            if afmt == 3:
+                inferred_delta = None
+            else:
+                bps = meta.get("bits_per_sample")
+                if bps == 8:
+                    inferred_delta = 1.0 / 128.0
+                elif bps == 16:
+                    inferred_delta = 1.0 / 32768.0
+                elif bps == 24:
+                    inferred_delta = 1.0 / 8388608.0
+                elif bps == 32:
+                    inferred_delta = 1.0 / 2147483648.0
+        if inferred_delta is not None:
+            meta["inferred_delta_step"] = float(inferred_delta)
+        dev = self._get_embed_device()
         return torch.from_numpy(raw_c).to(device=dev).unsqueeze(0), meta
 
     def forward_em_training_step(
@@ -371,8 +445,8 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
     ) -> tuple[torch.Tensor, dict[str, Any]]:
         """Differentiable single-sample EM forward returning `(logits_sl [n_pred, V], telemetry)`."""
         embed = self.get_input_embeddings()
-        dev = next(self.qwen_model.parameters()).device
-        model_dtype = next(self.qwen_model.parameters()).dtype
+        dev = self._get_embed_device()
+        model_dtype = self._get_embed_dtype()
 
         prompt_e, slot_positions = self._assemble_interleaved_prompt_embeds(seg_ids)
         prompt_len = int(prompt_e.shape[1])
@@ -431,6 +505,7 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         question: str,
         *,
         sample_rate_hz: float | None = None,
+        delta_step: float | None = None,
         system_prompt: str = DEFAULT_V40_SYSTEM_PROMPT,
         max_new_tokens: int = 128,
         stop_on_newline: bool = False,
@@ -442,10 +517,13 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         iq_t, io_meta = self._prepare_iq_tensor(
             iq_source, sample_rate_hz=sample_rate_hz, active_window=active_window
         )
+        eff_delta = float(delta_step) if delta_step is not None else io_meta.get("inferred_delta_step")
+        if eff_delta is not None:
+            io_meta["effective_delta_step"] = float(eff_delta)
 
         guard_on = self.config.em_hard_abstain_guard if use_hard_abstain_guard is None else bool(use_hard_abstain_guard)
         l0_ad = self.get_l0_adapter()
-        l0_preview = l0_ad.extract_33_slots_from_raw_iq(iq_t)
+        l0_preview = l0_ad.extract_33_slots_from_raw_iq(iq_t, delta_step=eff_delta)
         telem = dict(l0_preview["telemetry"][0])
         fs = io_meta.get("sample_rate_hz")
         if fs is not None and "cfo_cycles_per_patch" in telem:
@@ -483,8 +561,8 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         seg_ids = self.build_key_anchored_segments(tokenizer, question, system_prompt=system_prompt)
         cur_emb, slot_positions = self._assemble_interleaved_prompt_embeds(seg_ids)
         embed = self.get_input_embeddings()
-        dev = next(self.qwen_model.parameters()).device
-        model_dtype = next(self.qwen_model.parameters()).dtype
+        dev = self._get_embed_device()
+        model_dtype = self._get_embed_dtype()
 
         stop_ids: set[int] = set()
         if getattr(tokenizer, "eos_token_id", None) is not None:
@@ -566,10 +644,11 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         return sd
 
     def load_native_state_dict(self, sd: dict[str, torch.Tensor]) -> None:
-        dev = next(self.qwen_model.parameters()).device
-        self.virtual_slot_placeholders.data.copy_(sd["virtual_slot_placeholders"].to(device=dev, dtype=torch.float32))
+        embed_dev = self._get_embed_device()
+        self.virtual_slot_placeholders.data.copy_(sd["virtual_slot_placeholders"].to(device=embed_dev, dtype=torch.float32))
         l0_ad = self.get_l0_adapter()
-        l0_sub = {k[len("l0_adapter."):]: v.to(device=dev) for k, v in sd.items() if k.startswith("l0_adapter.")}
+        l0_dev = l0_ad.env_to_g.weight.device
+        l0_sub = {k[len("l0_adapter."):]: v.to(device=l0_dev) for k, v in sd.items() if k.startswith("l0_adapter.")}
         l0_ad.load_state_dict(l0_sub, strict=False)
         lora_sub = {k[len("lora."):]: v for k, v in sd.items() if k.startswith("lora.")}
         if lora_sub:
@@ -631,7 +710,12 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
         **kwargs: Any,
     ) -> "Qwen3_5EMNativeV40ForCausalLM":
         pdir = Path(pretrained_dir)
-        cfg = Qwen3_5EMNativeV40Config.from_pretrained(pdir, local_files_only=local_files_only)
+        fit_ref = bool(kwargs.pop("fit_reference_buffers", False))
+        cfg_kw: dict[str, Any] = {"local_files_only": local_files_only}
+        for k in ("cache_dir", "token", "proxies", "force_download", "revision"):
+            if kwargs.get(k) is not None:
+                cfg_kw[k] = kwargs[k]
+        cfg = Qwen3_5EMNativeV40Config.from_pretrained(pdir, **cfg_kw)
         if base_model is None and cfg.base_text_config is None:
             load_kw: dict[str, Any] = {
                 "revision": cfg.base_model_revision or None,
@@ -642,8 +726,24 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
                 load_kw["torch_dtype"] = torch_dtype
             if device_map is not None:
                 load_kw["device_map"] = device_map
+            for k in (
+                "token",
+                "cache_dir",
+                "attn_implementation",
+                "low_cpu_mem_usage",
+                "offload_folder",
+                "max_memory",
+                "proxies",
+                "force_download",
+                "resume_download",
+                "subfolder",
+                "variant",
+                "use_safetensors",
+            ):
+                if kwargs.get(k) is not None:
+                    load_kw[k] = kwargs[k]
             base_model = AutoModelForCausalLM.from_pretrained(cfg.base_model_name_or_path, **load_kw)
-        model = cls(cfg, base_model=base_model, fit_reference_buffers=False)
+        model = cls(cfg, base_model=base_model, fit_reference_buffers=fit_ref)
         wpath = pdir / cfg.em_native_weights_filename
         if not wpath.is_file():
             raise FileNotFoundError(f"v4.0 native weights file not found: {wpath}")
@@ -673,6 +773,70 @@ class Qwen3_5EMNativeV40ForCausalLM(PreTrainedModel):
             cal_state = json.loads(cal_bytes.decode("utf-8"))
             model.attach_conformal_calibrator(HierarchicalMondrianConformalCalibrator.from_state_dict(cal_state))
         return model
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        pretrained_model_name_or_path: str | Path | None,
+        *model_args: Any,
+        **kwargs: Any,
+    ) -> "Qwen3_5EMNativeV40ForCausalLM":
+        """Route `AutoModelForCausalLM.from_pretrained(..., trust_remote_code=True)` cleanly into `from_em_pretrained`."""
+        if pretrained_model_name_or_path is not None and not _IN_FROM_EM_PRETRAINED.get():
+            local_only = bool(kwargs.get("local_files_only", False))
+            resolved_dir: Path | None = None
+            p_cand = Path(str(pretrained_model_name_or_path))
+            if p_cand.is_dir() and (p_cand / "config.json").is_file():
+                resolved_dir = p_cand
+            else:
+                try:
+                    from huggingface_hub import snapshot_download
+
+                    snap_kw: dict[str, Any] = {
+                        "revision": kwargs.get("revision"),
+                        "local_files_only": local_only,
+                    }
+                    for k in ("cache_dir", "token", "proxies", "force_download"):
+                        if kwargs.get(k) is not None:
+                            snap_kw[k] = kwargs[k]
+                    snap_p = Path(snapshot_download(str(pretrained_model_name_or_path), **snap_kw))
+                    if snap_p.is_dir() and (snap_p / "config.json").is_file():
+                        resolved_dir = snap_p
+                except Exception:
+                    resolved_dir = None
+
+            if resolved_dir is not None:
+                try:
+                    cfg_j = json.loads((resolved_dir / "config.json").read_text(encoding="utf-8"))
+                except Exception:
+                    cfg_j = {}
+                w_fn = str(cfg_j.get("em_native_weights_filename", "") or "").strip()
+                if w_fn and (resolved_dir / w_fn).is_file():
+                    em_kwargs = dict(kwargs)
+                    verify_sha256 = bool(em_kwargs.pop("verify_sha256", True))
+                    torch_dtype = em_kwargs.pop("torch_dtype", None)
+                    if torch_dtype is None:
+                        torch_dtype = em_kwargs.pop("dtype", None)
+                    else:
+                        em_kwargs.pop("dtype", None)
+                    device_map = em_kwargs.pop("device_map", None)
+                    local_files_only = bool(em_kwargs.pop("local_files_only", False))
+                    base_model = em_kwargs.pop("base_model", None)
+                    tok = _IN_FROM_EM_PRETRAINED.set(True)
+                    try:
+                        return cls.from_em_pretrained(
+                            resolved_dir,
+                            base_model=base_model,
+                            verify_sha256=verify_sha256,
+                            torch_dtype=torch_dtype,
+                            device_map=device_map,
+                            local_files_only=local_files_only,
+                            **em_kwargs,
+                        )
+                    finally:
+                        _IN_FROM_EM_PRETRAINED.reset(tok)
+
+        return super().from_pretrained(pretrained_model_name_or_path, *model_args, **kwargs)  # type: ignore[return-value]
 
 
 def load_v30_warm_start_into_v40(

@@ -517,7 +517,12 @@ class HardwareDeconfoundedSpectralCoherenceOp(nn.Module):
         self.n_fft_welch = int(n_fft_welch)
 
     @torch.no_grad()
-    def forward(self, raw_iq: torch.Tensor) -> dict[str, Any]:
+    def forward(
+        self,
+        raw_iq: torch.Tensor,
+        *,
+        delta_step: float | None = None,
+    ) -> dict[str, Any]:
         with torch.autocast(device_type=raw_iq.device.type, enabled=False):
             single = raw_iq.ndim == 1
             x_iq = raw_iq.unsqueeze(0) if single else raw_iq
@@ -528,6 +533,9 @@ class HardwareDeconfoundedSpectralCoherenceOp(nn.Module):
                     x_iq = x_iq.float().to(torch.complex64)
             else:
                 x_iq = x_iq.to(torch.complex64)
+
+            if not (torch.isfinite(x_iq.real).all() and torch.isfinite(x_iq.imag).all()):
+                raise ValueError("Input IQ contains non-finite NaN/Inf values")
 
             device = x_iq.device
             B_sz = x_iq.shape[0]
@@ -540,13 +548,15 @@ class HardwareDeconfoundedSpectralCoherenceOp(nn.Module):
 
         for b in range(B_sz):
             z = arr[b].astype(np.complex128)
+            if not (np.isfinite(z.real).all() and np.isfinite(z.imag).all()):
+                raise ValueError("Input IQ contains non-finite NaN/Inf values")
             z_zero = z - np.mean(z)
             # Rectangular-block cyclic coherence (exact diagonalization on periodic blocks; avoids Hann/filter commutator)
             c_rect = _cyclic_spectral_coherence_block(z_zero, n_fft=self.n_fft_rect, use_hann=False)
             c_welch = _cyclic_spectral_coherence_block(z_zero, n_fft=self.n_fft_welch, use_hann=True)
             pb = _passband_shape_features(z_zero, n_fft=min(256, max(64, self.n_fft_welch * 2)))
             wl = diagnose_widely_linear_impropriety(z_zero, n_fft=self.n_fft_welch)
-            qc = certify_quantization_cumulant_bounds(z)
+            qc = certify_quantization_cumulant_bounds(z, delta_step=delta_step)
 
             vec = [
                 c_rect["max_nonconj"],

@@ -60,7 +60,7 @@ STREAM_V4_FEATURE_NAMES: tuple[str, ...] = (
     "macro_active_duty",
     "macro_burst_cv",
     "macro_autocorr_peak",
-    "macro_autocorr_lag_norm",
+    "macro_late_energy_frac",
     "macro_log_length_norm",
     "stream_nonzero_valid",
 )
@@ -244,6 +244,7 @@ class MultiScaleStreamingComplexGDN(nn.Module):
         chunk_steps: int = 64,
         frame_hop: int = 32,
         eta_bar: float = 0.65,
+        split_samples: int = 16384,
     ) -> None:
         super().__init__()
         self.taus = tuple(float(t) for t in taus)
@@ -254,6 +255,7 @@ class MultiScaleStreamingComplexGDN(nn.Module):
         self.chunk_steps = int(chunk_steps)
         self.frame_hop = int(frame_hop)
         self.eta_bar = float(eta_bar)
+        self.split_samples = max(2, int(split_samples))
 
         # Dyadic timescales expressed in step units (step h = frame_hop samples)
         tau_steps = torch.tensor([max(t / float(self.frame_hop), 1.0) for t in self.taus], dtype=torch.float32)
@@ -303,6 +305,9 @@ class MultiScaleStreamingComplexGDN(nn.Module):
             else:
                 x_iq = x_iq.to(torch.complex64)
 
+            if not (torch.isfinite(x_iq.real).all() and torch.isfinite(x_iq.imag).all()):
+                raise ValueError("Input IQ contains non-finite NaN/Inf values")
+
             B_sz, N = x_iq.shape
             device = x_iq.device
             H = self.frame_hop
@@ -339,11 +344,26 @@ class MultiScaleStreamingComplexGDN(nn.Module):
             om_g = self.omega_grid.to(device).unsqueeze(0).expand(B_sz, -1, -1)   # [B, M, F]
 
             # Stream chunks of `chunk_steps` frames with O(1) persistent memory in N!
+            split_sample = min(self.split_samples, N - 1) if N > self.split_samples else (N // 2)
+            split_frame = max(1, min(n_frames - 1, split_sample // H)) if n_frames >= 2 else 0
+            e_early = torch.zeros((B_sz,), dtype=torch.float32, device=device)
+            e_late = torch.zeros((B_sz,), dtype=torch.float32, device=device)
             C_step = self.chunk_steps
             for t0 in range(0, n_frames, C_step):
                 t1 = min(n_frames, t0 + C_step)
                 fr_c = frames[:, t0:t1, :]  # [B, Lc, H]
                 fp_c = frame_pow[:, t0:t1]  # [B, Lc]
+                if split_frame > 0:
+                    if t1 <= split_frame:
+                        e_early = e_early + fp_c.sum(dim=-1)
+                    elif t0 >= split_frame:
+                        e_late = e_late + fp_c.sum(dim=-1)
+                    else:
+                        cut = split_frame - t0
+                        e_early = e_early + fp_c[:, :cut].sum(dim=-1)
+                        e_late = e_late + fp_c[:, cut:].sum(dim=-1)
+                else:
+                    e_early = e_early + fp_c.sum(dim=-1)
 
                 # Project frames via real orthonormal W_k, W_v (conjugation-equivariant!)
                 # K_raw: [B, d_k, Lc], V_raw: [B, d_v, Lc]
@@ -372,6 +392,11 @@ class MultiScaleStreamingComplexGDN(nn.Module):
             cell_energy = (S.real.square() + S.imag.square()).sum(dim=(-2, -1))  # [B, M, F]
             total_energy = cell_energy.sum(dim=(-2, -1)).clamp_min(1e-18)        # [B]
             valid_state = nonzero_mask & (cell_energy.sum(dim=(-2, -1)) > 1e-18)
+            late_energy_frac = torch.where(
+                valid_state,
+                e_late / (e_early + e_late).clamp_min(1e-12),
+                torch.zeros_like(e_late),
+            ).clamp(0.0, 1.0)
 
             # 1. Per-scale energy distribution (5 scales)
             scale_e = cell_energy.sum(dim=-1)  # [B, M]
@@ -455,12 +480,10 @@ class MultiScaleStreamingComplexGDN(nn.Module):
             lag_hi = max(3, n_frames // 2)
             if lag_hi > 2:
                 ac_slice = ac_norm[:, 2:lag_hi]
-                ac_peak, ac_idx = ac_slice.max(dim=-1)
+                ac_peak, _ = ac_slice.max(dim=-1)
                 ac_peak = torch.where(has_env_mod, ac_peak.clamp(0.0, 1.0), torch.zeros_like(ac_peak))
-                ac_lag_norm = torch.where(has_env_mod, (ac_idx.float() + 2.0) / float(max(lag_hi, 1)), torch.zeros_like(ac_peak))
             else:
                 ac_peak = torch.zeros((B_sz,), dtype=torch.float32, device=device)
-                ac_lag_norm = torch.zeros((B_sz,), dtype=torch.float32, device=device)
 
             log_len_norm = torch.full(
                 (B_sz,), min(math.log10(max(N, 10)) / 7.0, 1.0), dtype=torch.float32, device=device
@@ -490,7 +513,7 @@ class MultiScaleStreamingComplexGDN(nn.Module):
                     macro_duty,
                     macro_cv_comp,
                     ac_peak,
-                    ac_lag_norm,
+                    late_energy_frac,
                     log_len_norm,
                     valid_f,
                 ],
@@ -513,6 +536,7 @@ class MultiScaleStreamingComplexGDN(nn.Module):
                     "max_chunk_cond_bound": round(float(max_cond), 4),
                     "macro_active_duty": float(macro_duty[0].item()),
                     "macro_autocorr_peak": float(ac_peak[0].item()),
+                    "macro_late_energy_frac": float(late_energy_frac[0].item()),
                     "stream_nonzero_valid": bool(valid_state[0].item()),
                 },
             }

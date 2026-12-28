@@ -282,7 +282,7 @@ class HierarchicalMondrianConformalCalibrator:
         assert self.mu_global_ is not None and self.sd_global_ is not None
         return np.clip((np.asarray(X, dtype=np.float64) - self.mu_global_) / self.sd_global_, -25.0, 25.0)
 
-    def _fit_shrinkage_prec(self, Z_group: np.ndarray, Z_pool: np.ndarray) -> np.ndarray:
+    def _fit_shrinkage_prec(self, Z_group: np.ndarray, _unused_z_pool: np.ndarray | None = None) -> np.ndarray:
         D = Z_group.shape[1]
         cov_diag = np.diag(np.maximum(np.var(Z_group, axis=0), 0.10))
         if Z_group.shape[0] >= max(6, D // 4):
@@ -343,7 +343,7 @@ class HierarchicalMondrianConformalCalibrator:
         self.sd_global_ = np.maximum(np.std(X_des, axis=0), 1e-4)
         Z_all = self._standardize(X_cap)
         Z_des = Z_all[design_idx]
-        self.inv_cov_global_ = self._fit_shrinkage_prec(Z_des, Z_des)
+        self.inv_cov_global_ = self._fit_shrinkage_prec(Z_des)
 
         # Fit final family & leaf centroids on design set
         self.family_centroids_.clear()
@@ -363,7 +363,7 @@ class HierarchicalMondrianConformalCalibrator:
         for f, idxs in sorted(des_by_fam.items()):
             Zf = Z_all[idxs]
             self.family_centroids_[f] = np.mean(Zf, axis=0)
-            self.family_inv_covs_[f] = self._fit_shrinkage_prec(Zf, Z_des)
+            self.family_inv_covs_[f] = self._fit_shrinkage_prec(Zf)
 
         for lf, idxs in sorted(des_by_leaf.items()):
             self.leaf_centroids_[lf] = np.mean(Z_all[idxs], axis=0)
@@ -380,7 +380,8 @@ class HierarchicalMondrianConformalCalibrator:
                     s_f = self._mahal_sq(Z_all[i], self.family_centroids_[f], self.family_inv_covs_[f])
                     fam_scores[f].append(s_f)
                 if lf in self.leaf_centroids_:
-                    s_l = self._mahal_sq(Z_all[i], self.leaf_centroids_[lf], self.inv_cov_global_)
+                    inv_lf = self.family_inv_covs_.get(self.leaf_to_family_.get(lf, f), self.inv_cov_global_)
+                    s_l = self._mahal_sq(Z_all[i], self.leaf_centroids_[lf], inv_lf)
                     leaf_scores[lf].append(s_l)
             for f in self.family_centroids_:
                 self.family_cal_scores_[f] = np.sort(np.asarray(fam_scores.get(f, []), dtype=np.float64))
@@ -388,40 +389,51 @@ class HierarchicalMondrianConformalCalibrator:
                 self.leaf_cal_scores_[lf] = np.sort(np.asarray(leaf_scores.get(lf, []), dtype=np.float64))
         else:
             # Strict leave-one-capture-out (LOO) calibration scores per family & leaf
-            # Fold-exclude capture `i` when computing (mu_loo_g, sd_loo_g) and pooled/family precision!
-            loo_cache: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+            # Fold-exclude capture `i` when computing (mu_loo_g, sd_loo_g) and family/pooled precision!
+            loo_cache: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
             for i in design_idx:
                 others_global = [k for k in design_idx if k != i]
                 X_pool_loo = X_cap[others_global]
                 mu_loo_g = np.mean(X_pool_loo, axis=0)
                 sd_loo_g = np.maximum(np.std(X_pool_loo, axis=0), 1e-4)
                 Z_pool_loo = np.clip((X_pool_loo - mu_loo_g) / sd_loo_g, -25.0, 25.0)
-                inv_cov_loo_g = self._fit_shrinkage_prec(Z_pool_loo, Z_pool_loo)
-                loo_cache[i] = (mu_loo_g, sd_loo_g, Z_pool_loo, inv_cov_loo_g)
+                inv_cov_loo_g = self._fit_shrinkage_prec(Z_pool_loo)
+                loo_cache[i] = (mu_loo_g, sd_loo_g, inv_cov_loo_g)
 
+            fam_loo_precs: dict[tuple[str, int], np.ndarray] = {}
             for f, idxs in sorted(des_by_fam.items()):
                 sc = []
                 if len(idxs) >= 2:
                     for i in idxs:
-                        mu_loo_g, sd_loo_g, Z_pool_loo, _ = loo_cache[i]
+                        mu_loo_g, sd_loo_g, _ = loo_cache[i]
                         others = [j for j in idxs if j != i]
                         Z_fam_loo = np.clip((X_cap[others] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
                         z_i_loo = np.clip((X_cap[i] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
                         mu_loo = np.mean(Z_fam_loo, axis=0)
-                        inv_loo = self._fit_shrinkage_prec(Z_fam_loo, Z_pool_loo)
+                        inv_loo = self._fit_shrinkage_prec(Z_fam_loo)
+                        fam_loo_precs[(f, i)] = inv_loo
                         sc.append(self._mahal_sq(z_i_loo, mu_loo, inv_loo))
                 self.family_cal_scores_[f] = np.sort(np.asarray(sc, dtype=np.float64))
 
             for lf, idxs in sorted(des_by_leaf.items()):
                 sc = []
+                fam_lf = self.leaf_to_family_.get(lf, "")
                 if len(idxs) >= 2:
                     for i in idxs:
-                        mu_loo_g, sd_loo_g, _, inv_cov_loo_g = loo_cache[i]
+                        mu_loo_g, sd_loo_g, inv_cov_loo_g = loo_cache[i]
                         others = [j for j in idxs if j != i]
                         Z_lf_loo = np.clip((X_cap[others] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
                         z_i_loo = np.clip((X_cap[i] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
                         mu_loo = np.mean(Z_lf_loo, axis=0)
-                        sc.append(self._mahal_sq(z_i_loo, mu_loo, inv_cov_loo_g))
+                        inv_lf = fam_loo_precs.get((fam_lf, i))
+                        if inv_lf is None:
+                            fam_idxs = [j for j in des_by_fam.get(fam_lf, ()) if j != i]
+                            if len(fam_idxs) >= 2:
+                                Z_fam_loo = np.clip((X_cap[fam_idxs] - mu_loo_g) / sd_loo_g, -25.0, 25.0)
+                                inv_lf = self._fit_shrinkage_prec(Z_fam_loo)
+                            else:
+                                inv_lf = inv_cov_loo_g
+                        sc.append(self._mahal_sq(z_i_loo, mu_loo, inv_lf))
                 self.leaf_cal_scores_[lf] = np.sort(np.asarray(sc, dtype=np.float64))
 
         return {
@@ -459,8 +471,12 @@ class HierarchicalMondrianConformalCalibrator:
             if p_f > self.alpha_family:
                 accepted_fams.append(f)
 
-        # Rank families by smallest nonconformity distance (highest physical fit)
-        best_fam = min(fam_dists.keys(), key=lambda f: fam_dists[f])
+        # Rank accepted families first by smallest nonconformity distance (highest physical fit)
+        best_fam = (
+            min(accepted_fams, key=lambda f: fam_dists[f])
+            if accepted_fams
+            else min(fam_dists.keys(), key=lambda f: fam_dists[f])
+        )
         best_fam_p = fam_pvals[best_fam]
 
         # Leaf physics ranking across leaves belonging to accepted families (or all if OOD)
@@ -471,11 +487,19 @@ class HierarchicalMondrianConformalCalibrator:
         leaf_scored = []
         assert self.inv_cov_global_ is not None
         for lf in sorted(cand_leaves):
-            d_l = self._mahal_sq(z, self.leaf_centroids_[lf], self.inv_cov_global_)
+            fam_lf = self.leaf_to_family_[lf]
+            inv_lf = self.family_inv_covs_.get(fam_lf, self.inv_cov_global_)
+            d_l = self._mahal_sq(z, self.leaf_centroids_[lf], inv_lf)
             leaf_scored.append((lf, round(d_l, 5)))
         leaf_scored.sort(key=lambda kv: kv[1])
         top_shortlist = leaf_scored[:top_k]
-        best_leaf = top_shortlist[0][0] if top_shortlist else "UNKNOWN"
+
+        best_fam_leaves = [(lf, d_l) for lf, d_l in leaf_scored if self.leaf_to_family_.get(lf) == best_fam]
+        best_leaf, best_leaf_d = (
+            best_fam_leaves[0]
+            if best_fam_leaves
+            else (leaf_scored[0] if leaf_scored else ("UNKNOWN", 0.0))
+        )
         best_leaf_cal = self.leaf_cal_scores_.get(best_leaf, np.empty((0,), dtype=np.float64))
         best_leaf_m = int(best_leaf_cal.size)
 
@@ -508,7 +532,7 @@ class HierarchicalMondrianConformalCalibrator:
             if p_l > self.alpha_leaf:
                 accepted_leaves.append(lf)
 
-        best_leaf_p = mondrian_pvalue(best_leaf_cal, leaf_scored[0][1]) if leaf_scored else None
+        best_leaf_p = mondrian_pvalue(best_leaf_cal, best_leaf_d) if (best_fam_leaves or leaf_scored) else None
         if best_leaf_m >= m_min_leaf and all_leaves_calibrated and len(accepted_leaves) == 1:
             status = "FAMILY_AND_LEAF_CALIBRATED"
         else:
