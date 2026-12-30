@@ -999,14 +999,35 @@ def build_wild_rf_eval_suites(
             )
         )
 
-    # Also add 1 window per distinct seen-protocol capture (up to 18) as ID controls under exact same `q_ood`
-    seen_ood_id_ctrl: list[NativeEMSample] = []
-    picked_protos: set[str] = set()
-    for idx, rec in enumerate(wild_test_seen):
+    # Also add 1 INFO_OK window per distinct seen-protocol capture as ID controls under exact same `q_ood`
+    seen_ok_flags: list[bool] = []
+    if wild_test_seen:
+        ext_wild = _get_oracle_extractor()
+        with torch.no_grad():
+            for start in range(0, len(wild_test_seen), 16):
+                chunk = wild_test_seen[start : start + 16]
+                max_l = max(int(np.asarray(r["iq"]).size) for r in chunk)
+                padded = np.zeros((len(chunk), min(16384, max(8192, max_l))), dtype=np.complex64)
+                for idx_c, r in enumerate(chunk):
+                    arr = np.asarray(r["iq"], dtype=np.complex64).reshape(-1)[:16384]
+                    padded[idx_c, : arr.size] = arr
+                telem = ext_wild.extract(padded, k_max_roi=4)["telemetry"]
+                seen_ok_flags.extend(str(ut.get("info_gate", "")) == "INFO_OK" for ut in telem)
+
+    proto_order: list[str] = []
+    best_ok_by_proto: dict[str, tuple[int, dict[str, Any]]] = {}
+    first_any_by_proto: dict[str, tuple[int, dict[str, Any]]] = {}
+    for idx, (rec, is_ok) in enumerate(zip(wild_test_seen, seen_ok_flags)):
         proto = str(rec["protocol"]).upper()
-        if proto in picked_protos:
-            continue
-        picked_protos.add(proto)
+        if proto not in first_any_by_proto:
+            proto_order.append(proto)
+            first_any_by_proto[proto] = (idx, rec)
+        if is_ok and proto not in best_ok_by_proto:
+            best_ok_by_proto[proto] = (idx, rec)
+
+    seen_ood_id_ctrl: list[NativeEMSample] = []
+    for proto in proto_order:
+        idx, rec = best_ok_by_proto.get(proto) or first_any_by_proto[proto]
         seen_ood_id_ctrl.append(
             NativeEMSample(
                 sample_id=f"eval_wild_idctrl_{rec['capture_id']}_{idx:03d}",

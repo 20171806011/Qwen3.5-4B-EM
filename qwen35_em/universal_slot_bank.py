@@ -460,18 +460,16 @@ def _fit_default_known8_mahalanobis_buffers(seed: int = 26399) -> dict[str, torc
 
     ZERO unseen OOD protocols (`QAM64/MSK/FHSS_HOP`), ZERO wild RF captures, ZERO real Gate 2 SDR!
     """
-    try:
-        from .wild_rf_benchmark import (
-            _apply_channel_impairments,
-            _generate_base_waveform,
-            _resample_complex_bandlimited,
-        )
-    except ImportError:
-        from wild_rf_benchmark import (
-            _apply_channel_impairments,
-            _generate_base_waveform,
-            _resample_complex_bandlimited,
-        )
+    import importlib
+
+    _wrb = (
+        importlib.import_module(".wild_rf_benchmark", package=__package__)
+        if __package__
+        else importlib.import_module("wild_rf_benchmark")
+    )
+    _apply_channel_impairments = _wrb._apply_channel_impairments
+    _generate_base_waveform = _wrb._generate_base_waveform
+    _resample_complex_bandlimited = _wrb._resample_complex_bandlimited
 
     ext = UniversalEMInvariantExtractor().eval()
     rng = np.random.default_rng(int(seed))
